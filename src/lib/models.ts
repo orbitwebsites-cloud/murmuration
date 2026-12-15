@@ -6,42 +6,42 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { createGateway } from "ai";
+import { splitSpec } from "./providers";
+import { getSetting, resolveProvider } from "./provider-config";
 
 /**
- * Model spec format: "<provider>:<model id>".
- *   openrouter:<id>  (one key, every model)   openai:<id>   anthropic:<id>   google:<id>
- *   compat:<id>      any OpenAI-compatible server (Ollama, LM Studio, vLLM, Groq, Cerebras...) via COMPAT_BASE_URL
+ * Model spec format: "<provider>:<model id>", where provider is an id from providers.ts.
  *   mock:<anything>  offline demo model, no key needed
- *   default          → $DEFAULT_MODEL, or mock when unset
+ *   default          → the default model set in Providers, else $DEFAULT_MODEL, else mock
  */
-export function resolveSpec(spec: string): string {
+export async function resolveSpec(spec: string): Promise<string> {
   if (spec !== "default") return spec;
-  return process.env.DEFAULT_MODEL || "mock:demo";
+  return (await getSetting("default_model")) || process.env.DEFAULT_MODEL || "mock:demo";
 }
 
-export function getModel(specIn: string): LanguageModel {
-  const spec = resolveSpec(specIn);
-  const i = spec.indexOf(":");
-  const provider = i === -1 ? spec : spec.slice(0, i);
-  const id = i === -1 ? "" : spec.slice(i + 1);
-  switch (provider) {
+export async function getModel(specIn: string): Promise<LanguageModel> {
+  const spec = await resolveSpec(specIn);
+  const { provider, model: id } = splitSpec(spec);
+  if (provider === "mock") return mockModel();
+  if (!id) throw new Error(`"${spec}" has no model id. Use provider:model.`);
+  const p = await resolveProvider(provider);
+  if (!p.apiKey && !p.def.local) throw new Error(`${p.def.name} has no API key. Add one in Providers.`);
+  const apiKey = p.apiKey ?? undefined;
+  switch (p.def.kind) {
     case "openrouter":
-      return createOpenRouter({ apiKey: process.env.OPENROUTER_API_KEY })(id);
+      return createOpenRouter({ apiKey, baseURL: p.baseUrl })(id);
+    case "gateway":
+      return createGateway({ apiKey })(id);
     case "openai":
-      return createOpenAI({ apiKey: process.env.OPENAI_API_KEY })(id);
+      return createOpenAI({ apiKey, baseURL: p.baseUrl })(id);
     case "anthropic":
-      return createAnthropic({ apiKey: process.env.ANTHROPIC_API_KEY })(id);
+      return createAnthropic({ apiKey, baseURL: p.baseUrl })(id);
     case "google":
-      return createGoogleGenerativeAI({ apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY })(id);
+      return createGoogleGenerativeAI({ apiKey, baseURL: p.baseUrl })(id);
     case "compat":
-      return createOpenAI({
-        baseURL: process.env.COMPAT_BASE_URL ?? "http://localhost:11434/v1",
-        apiKey: process.env.COMPAT_API_KEY ?? "none",
-      }).chat(id);
-    case "mock":
-      return mockModel();
-    default:
-      throw new Error(`Unknown model provider "${provider}" in "${spec}"`);
+      return createOpenAICompatible({ name: p.def.id, baseURL: p.baseUrl, apiKey, includeUsage: true })(id);
   }
 }
 
@@ -62,7 +62,7 @@ function mockModel(): LanguageModel {
       const sys = prompt.find((m) => m.role === "system");
       const sysText = typeof sys?.content === "string" ? sys.content : "";
       const who = /You are ([A-Za-z]+)/.exec(sysText)?.[1] ?? "Agent";
-      const text = `**${who}** here, running in *mock mode*, so this reply is a placeholder.\n\nTo get real answers:\n\n1. Add a provider key to \`.env.local\` (OpenRouter is one key for every model)\n2. Set \`DEFAULT_MODEL\`, for example:\n\n\`\`\`bash\nOPENROUTER_API_KEY=sk-or-...\nDEFAULT_MODEL=openrouter:<model id>\n\`\`\`\n\nThen restart the app and ask again.`;
+      const text = `**${who}** here, running in *mock mode*, so this reply is a placeholder.\n\nTo get real answers:\n\n1. Open **Providers** in the sidebar and add a key (OpenRouter is one key for every model)\n2. Pick a **default model** there, or give each agent its own model\n\nOr put keys in \`.env.local\`:\n\n\`\`\`bash\nOPENROUTER_API_KEY=sk-or-...\nDEFAULT_MODEL=openrouter:<model id>\n\`\`\``;
       const words = text.split(/(?<= )/);
       return {
         stream: simulateReadableStream({
@@ -85,7 +85,7 @@ const g = globalThis as unknown as { __rtPrices?: { at: number; map: Map<string,
 
 export async function priceFor(specIn: string, own: Price): Promise<Price> {
   if (own.inPerM > 0 || own.outPerM > 0) return own;
-  const spec = resolveSpec(specIn);
+  const spec = await resolveSpec(specIn);
   if (!spec.startsWith("openrouter:")) return own;
   const id = spec.slice("openrouter:".length);
   try {

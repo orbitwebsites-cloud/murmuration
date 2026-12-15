@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { PanelLeftOpen, SquarePen, PanelRight, Lock } from "lucide-react";
+import { PanelLeftOpen, SquarePen, PanelRight, Lock, Folder } from "lucide-react";
 import { toast } from "sonner";
-import { api, sendMessage, AuthError, type Agent, type Room, type Message, type RoomState } from "@/lib/client";
-import { Sidebar } from "@/components/Sidebar";
+import { api, sendMessage, AuthError, type Agent, type Room, type Message, type RoomState, type ProjectSummary, type ProvidersState } from "@/lib/client";
+import { Sidebar, SidebarRail, type SidebarProps } from "@/components/Sidebar";
+import { ProjectDialog } from "@/components/ProjectDialog";
+import { ProvidersDialog } from "@/components/ProvidersDialog";
 import { Composer, type ComposerHandle, type Target } from "@/components/Composer";
 import { InsightsPanel } from "@/components/InsightsPanel";
 import { FlockDialog } from "@/components/FlockDialog";
@@ -26,6 +28,29 @@ function useMedia(query: string) {
     () => window.matchMedia(query).matches,
     () => true,
   );
+}
+
+const SIDEBAR = { min: 200, max: 400, initial: 240, rail: 56, snap: 150 };
+
+function useStoredState<T>(key: string, initial: T) {
+  const [v, setV] = useState<T>(initial);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw !== null) setV(JSON.parse(raw) as T);
+      } catch {}
+    }, 0);
+    return () => clearTimeout(t);
+  }, [key]);
+  const set = useCallback((next: T | ((p: T) => T)) => {
+    setV((p) => {
+      const val = typeof next === "function" ? (next as (p: T) => T)(p) : next;
+      try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
+      return val;
+    });
+  }, [key]);
+  return [v, set] as const;
 }
 
 function IconTip({ label, kbd, onClick, children, active }: { label: string; kbd?: string; onClick: () => void; children: React.ReactNode; active?: boolean }) {
@@ -54,7 +79,14 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState("");
   const [target, setTarget] = useState<Target>("auto");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [rail, setRail] = useStoredState("mm_rail", false);
+  const [sidebarWidth, setSidebarWidth] = useStoredState("mm_sidebar_w", SIDEBAR.initial);
+  const [resizing, setResizing] = useState(false);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [providers, setProviders] = useState<ProvidersState | null>(null);
+  const [providersOpen, setProvidersOpen] = useState(false);
+  const [projectDialog, setProjectDialog] = useState<{ open: boolean; project: ProjectSummary | null }>({ open: false, project: null });
+  const [pendingProject, setPendingProject] = useState<string | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [insights, setInsights] = useState(false);
   const [flock, setFlock] = useState(false);
@@ -83,9 +115,16 @@ export default function Home() {
 
   const loadLists = useCallback(async () => {
     try {
-      const [r, a] = await Promise.all([api<Room[]>("/api/rooms"), api<Agent[]>("/api/agents")]);
+      const [r, a, p, pv] = await Promise.all([
+        api<Room[]>("/api/rooms"),
+        api<Agent[]>("/api/agents"),
+        api<ProjectSummary[]>("/api/projects"),
+        api<ProvidersState>("/api/providers"),
+      ]);
       setRooms(r);
       setAgents(a);
+      setProjects(p);
+      setProviders(pv);
     } catch (e) {
       fail(e);
     } finally {
@@ -93,9 +132,18 @@ export default function Home() {
     }
   }, [fail]);
 
-  const openRoom = useCallback((id: string | null) => {
+  const loadProjects = useCallback(async () => {
+    try { setProjects(await api<ProjectSummary[]>("/api/projects")); } catch (e) { fail(e); }
+  }, [fail]);
+
+  const loadProviders = useCallback(async () => {
+    try { setProviders(await api<ProvidersState>("/api/providers")); } catch (e) { fail(e); }
+  }, [fail]);
+
+  const openRoom = useCallback((id: string | null, projectId: string | null = null) => {
     abortRef.current?.abort();
     setRoomId(id);
+    setPendingProject(id ? null : projectId);
     setLive([]);
     setRoute(null);
     setState(null);
@@ -113,7 +161,32 @@ export default function Home() {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [state?.messages.length, live]);
 
-  const toggleSidebar = useCallback(() => (desktop ? setSidebarOpen((s) => !s) : setMobileNav((s) => !s)), [desktop]);
+  const toggleSidebar = useCallback(() => (desktop ? setRail((r) => !r) : setMobileNav((s) => !s)), [desktop, setRail]);
+
+  /** Drag the sidebar edge to resize; dragging past the snap point collapses it to the rail. */
+  const startResize = useCallback((e: React.PointerEvent) => {
+    e.preventDefault();
+    setResizing(true);
+    const startWidth = sidebarWidth;
+    const move = (ev: PointerEvent) => {
+      const w = ev.clientX;
+      if (w < SIDEBAR.snap) {
+        // Collapsing keeps the width it had, so expanding again restores it.
+        setRail(true);
+        setSidebarWidth(startWidth);
+      } else {
+        setRail(false);
+        setSidebarWidth(Math.min(SIDEBAR.max, Math.max(SIDEBAR.min, Math.round(w))));
+      }
+    };
+    const up = () => {
+      setResizing(false);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }, [setRail, setSidebarWidth, sidebarWidth]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -144,7 +217,8 @@ export default function Home() {
     try {
       if (!id) {
         const title = text.replace(/\s+/g, " ").slice(0, 48) + (text.length > 48 ? "…" : "");
-        const room = await api<Room>("/api/rooms", { method: "POST", body: { title } });
+        const room = await api<Room>("/api/rooms", { method: "POST", body: { title, projectId: pendingProject } });
+        setPendingProject(null);
         id = room.id;
         setRooms((r) => [room, ...r]);
         setRoomId(room.id);
@@ -211,20 +285,24 @@ export default function Home() {
     }
   }
 
-  const sidebar = (collapsible: boolean) => (
-    <Sidebar
-      rooms={rooms}
-      agents={agents}
-      activeId={roomId}
-      loading={listsLoading}
-      onNew={() => openRoom(null)}
-      onOpen={openRoom}
-      onDelete={(r) => { setToDelete(r); setDeleteOpen(true); }}
-      onCollapse={collapsible ? () => setSidebarOpen(false) : undefined}
-      onAgents={() => { setMobileNav(false); setFlock(true); }}
-      onSearch={() => { setMobileNav(false); setCmdk(true); }}
-    />
-  );
+  const sidebarProps: SidebarProps = {
+    rooms,
+    projects,
+    agents,
+    connectedProviders: providers?.providers.filter((p) => p.source === "app" || p.source === "env").length ?? 0,
+    activeId: roomId,
+    loading: listsLoading,
+    onNew: (projectId) => openRoom(null, projectId ?? null),
+    onOpen: (id) => openRoom(id),
+    onDelete: (r) => { setToDelete(r); setDeleteOpen(true); },
+    onAgents: () => { setMobileNav(false); setFlock(true); },
+    onSearch: () => { setMobileNav(false); setCmdk(true); },
+    onProviders: () => { setMobileNav(false); setProvidersOpen(true); },
+    onNewProject: () => { setMobileNav(false); setProjectDialog({ open: true, project: null }); },
+    onEditProject: (p) => { setMobileNav(false); setProjectDialog({ open: true, project: p }); },
+  };
+  const currentProjectId = state?.room.projectId ?? pendingProject;
+  const currentProject = projects.find((p) => p.id === currentProjectId) ?? null;
 
   const insightsPanel = state && (
     <InsightsPanel
@@ -261,36 +339,56 @@ export default function Home() {
   );
 
   const empty = !roomLoading && (!state || (state.messages.length === 0 && live.length === 0));
-  const showSidebar = desktop && sidebarOpen;
+  const showSidebar = desktop;
+  const width = rail ? SIDEBAR.rail : sidebarWidth;
 
   return (
     <div className="flex h-dvh overflow-hidden bg-background">
-      {/* Desktop sidebar: width animates so the chat panel slides rather than jumps. */}
-      <AnimatePresence initial={false}>
-        {showSidebar && (
-          <motion.div
-            key="sidebar"
-            initial={{ width: 0, opacity: 0 }}
-            animate={{ width: 264, opacity: 1 }}
-            exit={{ width: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: "easeOut" }}
-            className="h-full shrink-0 overflow-hidden"
+      {/* Desktop sidebar: full width or a 56px icon rail. Width animates on toggle, follows the pointer while resizing. */}
+      {showSidebar && (
+        <motion.div
+          initial={false}
+          animate={{ width }}
+          transition={resizing ? { duration: 0 } : { duration: 0.2, ease: "easeOut" }}
+          className="relative h-full shrink-0 overflow-hidden"
+        >
+          {rail ? <SidebarRail {...sidebarProps} onToggleRail={() => setRail(false)} /> : (
+            <div className="h-full" style={{ width: sidebarWidth }}>
+              <Sidebar {...sidebarProps} onToggleRail={() => setRail(true)} />
+            </div>
+          )}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            aria-valuemin={SIDEBAR.min}
+            aria-valuemax={SIDEBAR.max}
+            aria-valuenow={rail ? SIDEBAR.rail : sidebarWidth}
+            tabIndex={0}
+            onPointerDown={startResize}
+            onDoubleClick={() => { setRail(false); setSidebarWidth(SIDEBAR.initial); }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") { e.preventDefault(); if (!rail && sidebarWidth - 16 < SIDEBAR.min) setRail(true); else setSidebarWidth((w) => Math.max(SIDEBAR.min, w - 16)); }
+              if (e.key === "ArrowRight") { e.preventDefault(); if (rail) setRail(false); else setSidebarWidth((w) => Math.min(SIDEBAR.max, w + 16)); }
+            }}
+            className="group/resize absolute inset-y-0 right-0 z-10 flex w-2.5 cursor-col-resize justify-end focus-visible:outline-none"
           >
-            {sidebar(true)}
-          </motion.div>
-        )}
-      </AnimatePresence>
+            {/* 10px grab area, 2px visible line. */}
+            <span className={cn("h-full w-0.5 transition-colors group-hover/resize:bg-ring/50 group-focus-visible/resize:bg-ring", resizing && "bg-ring")} />
+          </div>
+        </motion.div>
+      )}
 
       {/* Mobile sidebar */}
       <Sheet open={!desktop && mobileNav} onOpenChange={setMobileNav}>
         <SheetContent side="left" className="w-[264px] gap-0 border-sidebar-border bg-sidebar p-0" showCloseButton={false}>
           <SheetTitle className="sr-only">Chats</SheetTitle>
           <SheetDescription className="sr-only">Your chats and agents</SheetDescription>
-          {sidebar(false)}
+          <Sidebar {...sidebarProps} />
         </SheetContent>
       </Sheet>
 
-      <div className={cn("relative flex min-w-0 flex-1 overflow-hidden bg-panel", showSidebar && "mt-2 rounded-tl-xl border-t border-l")}>
+      <div className={cn("relative flex min-w-0 flex-1 overflow-hidden bg-panel", showSidebar && "mt-2 rounded-tl-xl border-t border-l", resizing && "select-none")}>
         <main className="flex min-w-0 flex-1 flex-col">
           <header className="flex h-14 shrink-0 items-center gap-1 px-3">
             {!showSidebar && (
@@ -299,7 +397,17 @@ export default function Home() {
                 <IconTip label="New chat" kbd="Ctrl Shift O" onClick={() => openRoom(null)}><SquarePen /></IconTip>
               </>
             )}
-            {state && <h2 className="ml-2 truncate text-sm text-muted-foreground">{state.room.title}</h2>}
+            {currentProject && (
+              <button
+                onClick={() => setProjectDialog({ open: true, project: currentProject })}
+                className="ml-1 flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                aria-label={`Project ${currentProject.name}. Open settings and files`}
+              >
+                <Folder className="size-3.5" /> {currentProject.name}
+              </button>
+            )}
+            {currentProject && state && <span className="text-faint" aria-hidden>/</span>}
+            {state && <h2 className={cn("truncate text-sm text-muted-foreground", !currentProject && "ml-2")}>{state.room.title}</h2>}
             <div className="ml-auto flex items-center gap-1">
               <button onClick={() => setFlock(true)} className="flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-secondary" aria-label={`${members.length} agents in this chat. Manage agents`}>
                 <span className="flex -space-x-1.5">
@@ -315,7 +423,7 @@ export default function Home() {
             {roomLoading ? (
               <TranscriptSkeleton />
             ) : empty ? (
-              <Welcome agents={members} onPick={(p) => { setDraft(p); setTimeout(() => composer.current?.focus(), 0); }} />
+              <Welcome agents={members} project={currentProject?.name} onPick={(p) => { setDraft(p); setTimeout(() => composer.current?.focus(), 0); }} />
             ) : (
               <div className="mx-auto max-w-3xl space-y-8 pt-6 pb-10">
                 {state!.messages.map((m) =>
@@ -379,6 +487,8 @@ export default function Home() {
         roomId={roomId}
         onChanged={() => { loadLists(); if (roomId) loadRoom(roomId); }}
         onToggleMember={toggleMember}
+        statuses={providers?.providers ?? []}
+        onProviders={() => setProvidersOpen(true)}
       />
 
       <CommandMenu
@@ -391,8 +501,29 @@ export default function Home() {
         onOpenRoom={openRoom}
         onAsk={(h) => { setTarget(h); setTimeout(() => composer.current?.focus(), 0); }}
         onAgents={() => setFlock(true)}
+        onProviders={() => setProvidersOpen(true)}
+        onNewProject={() => setProjectDialog({ open: true, project: null })}
         onToggleSidebar={toggleSidebar}
         onToggleInsights={() => setInsights((v) => !v)}
+      />
+
+      <ProvidersDialog
+        open={providersOpen}
+        onOpenChange={setProvidersOpen}
+        state={providers}
+        loading={listsLoading}
+        onChanged={loadProviders}
+      />
+
+      <ProjectDialog
+        open={projectDialog.open}
+        onOpenChange={(o) => setProjectDialog((d) => ({ ...d, open: o }))}
+        project={projectDialog.project}
+        onSaved={(p, opts) => {
+          loadProjects();
+          if (p === null) loadLists();
+          if (opts?.created && p) openRoom(null, p.id);
+        }}
       />
 
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>

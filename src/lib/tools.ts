@@ -1,5 +1,5 @@
 import "server-only";
-import { tool } from "ai";
+import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { nanoid } from "nanoid";
 import { and, desc, eq, ilike, isNull, or } from "drizzle-orm";
@@ -10,7 +10,7 @@ import { db, schema } from "./db";
 export type ToolEvent = (name: string, detail: string) => void;
 
 /** Tools every agent gets. Each call is logged to the activity feed and surfaced live in the room. */
-export function agentTools(ctx: { roomId: string; agentId: string; onTool: ToolEvent }) {
+export function agentTools(ctx: { roomId: string; agentId: string; project?: { name: string; files: { name: string; content: string }[] } | null; onTool: ToolEvent }) {
   const log = async (name: string, detail: string) => {
     ctx.onTool(name, detail);
     await db.insert(schema.activity).values({
@@ -22,7 +22,42 @@ export function agentTools(ctx: { roomId: string; agentId: string; onTool: ToolE
     });
   };
 
+  const files = ctx.project?.files ?? [];
+  const projectTools: ToolSet = files.length
+    ? {
+        read_project_file: tool({
+          description: "Read a file from this chat's project. Long files come in 20,000-character pages: pass offset to continue.",
+          inputSchema: z.object({ name: z.string().min(1), offset: z.number().int().min(0).optional() }),
+          execute: async ({ name, offset = 0 }) => {
+            const f = files.find((x) => x.name === name) ?? files.find((x) => x.name.endsWith("/" + name) || x.name.toLowerCase() === name.toLowerCase());
+            if (!f) return { error: "No such file", files: files.map((x) => x.name).slice(0, 200) };
+            await log("read_project_file", f.name);
+            const page = f.content.slice(offset, offset + 20_000);
+            return { name: f.name, offset, text: page, nextOffset: offset + page.length < f.content.length ? offset + page.length : null };
+          },
+        }),
+        search_project: tool({
+          description: "Search every file in this chat's project for a word or phrase (case-insensitive). Returns matching lines with file and line number.",
+          inputSchema: z.object({ query: z.string().min(2).max(200) }),
+          execute: async ({ query }) => {
+            await log("search_project", query);
+            const q = query.toLowerCase();
+            const hits: string[] = [];
+            for (const f of files) {
+              const lines = f.content.split("\n");
+              for (let i = 0; i < lines.length && hits.length < 40; i++) {
+                if (lines[i].toLowerCase().includes(q)) hits.push(`${f.name}:${i + 1}: ${lines[i].trim().slice(0, 240)}`);
+              }
+              if (hits.length >= 40) break;
+            }
+            return { matches: hits, more: hits.length >= 40 };
+          },
+        }),
+      }
+    : {};
+
   return {
+    ...projectTools,
     remember: tool({
       description:
         "Save a durable fact to the room's shared memory, visible to every agent. Use for decisions, preferences, and facts worth keeping. One fact per call.",

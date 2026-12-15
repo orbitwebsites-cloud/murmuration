@@ -17,10 +17,10 @@ export async function POST(req: Request) {
   const denied = await guard(req);
   if (denied) return denied;
   const parsed = z
-    .object({ title: z.string().min(1).max(80), agentIds: z.array(z.string()).optional() })
+    .object({ title: z.string().min(1).max(80), agentIds: z.array(z.string()).optional(), projectId: z.string().nullable().optional() })
     .safeParse(await req.json().catch(() => null));
   if (!parsed.success) return bad("title required");
-  const [room] = await db.insert(schema.rooms).values({ id: nanoid(10), title: parsed.data.title }).returning();
+  const [room] = await db.insert(schema.rooms).values({ id: nanoid(10), title: parsed.data.title, projectId: parsed.data.projectId ?? null }).returning();
   const ids = parsed.data.agentIds ?? (await db.select({ id: schema.agents.id }).from(schema.agents)).map((a) => a.id);
   if (ids.length) await db.insert(schema.roomAgents).values(ids.map((agentId) => ({ roomId: room.id, agentId })));
   return Response.json(room);

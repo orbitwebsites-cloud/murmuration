@@ -13,9 +13,43 @@ export const agents = pgTable("agents", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+/** A project groups chats and gives every agent in them the same instructions and knowledge files. */
+export const projects = pgTable("projects", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  instructions: text("instructions").notNull().default(""),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+/** Knowledge file. Text is extracted at upload (PDF and zip entries too), so agents read plain text. */
+export const projectFiles = pgTable("project_files", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  name: text("name").notNull(), // relative path for folder and zip imports
+  size: integer("size").notNull().default(0), // characters of extracted text
+  content: text("content").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+/** Per-provider settings saved in the app. The API key is AES-256-GCM encrypted (see secrets.ts). */
+export const providerSettings = pgTable("provider_settings", {
+  id: text("id").primaryKey(), // provider id from providers.ts
+  apiKeyEnc: text("api_key_enc"),
+  keyHint: text("key_hint"), // last 4 characters, safe to show
+  baseUrl: text("base_url"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/** Small key/value store for app settings, such as the default model. */
+export const appSettings = pgTable("app_settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+});
+
 export const rooms = pgTable("rooms", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
+  projectId: text("project_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
@@ -64,6 +98,8 @@ export const activity = pgTable("activity", {
 
 export type Agent = typeof agents.$inferSelect;
 export type Room = typeof rooms.$inferSelect;
+export type Project = typeof projects.$inferSelect;
+export type ProjectFile = typeof projectFiles.$inferSelect;
 export type Message = typeof messages.$inferSelect;
 export type Memory = typeof memories.$inferSelect;
 export type Activity = typeof activity.$inferSelect;

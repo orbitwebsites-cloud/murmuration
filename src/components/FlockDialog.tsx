@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { api, type Agent } from "@/lib/client";
+import { api, type Agent, type ProviderStatus } from "@/lib/client";
+import { ModelPicker } from "./ModelPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -29,6 +30,8 @@ export function FlockDialog(props: {
   roomId: string | null;
   onChanged: () => void;
   onToggleMember: (a: Agent, inRoom: boolean) => void;
+  statuses: ProviderStatus[];
+  onProviders: () => void;
 }) {
   const [editing, setEditing] = useState<Partial<Agent> | null>(null);
 
@@ -36,7 +39,7 @@ export function FlockDialog(props: {
     <Dialog open={props.open} onOpenChange={(o) => { props.onOpenChange(o); if (!o) setEditing(null); }}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
         {editing ? (
-          <AgentForm agent={editing} onBack={() => setEditing(null)} onSaved={() => { setEditing(null); props.onChanged(); }} />
+          <AgentForm agent={editing} statuses={props.statuses} onProviders={props.onProviders} onBack={() => setEditing(null)} onSaved={() => { setEditing(null); props.onChanged(); }} />
         ) : (
           <>
             <DialogHeader>
@@ -88,7 +91,7 @@ export function FlockDialog(props: {
   );
 }
 
-function AgentForm({ agent, onBack, onSaved }: { agent: Partial<Agent>; onBack: () => void; onSaved: () => void }) {
+function AgentForm({ agent, onBack, onSaved, statuses, onProviders }: { agent: Partial<Agent>; onBack: () => void; onSaved: () => void; statuses: ProviderStatus[]; onProviders: () => void }) {
   const [f, setF] = useState({
     name: agent.name ?? "",
     handle: agent.handle ?? "",
@@ -169,9 +172,11 @@ function AgentForm({ agent, onBack, onSaved }: { agent: Partial<Agent>; onBack: 
         </fieldset>
 
         <div className="grid gap-1.5">
-          <Label htmlFor="ag-model">Model</Label>
-          <Input id="ag-model" className="font-mono" value={f.model} onChange={(e) => setF({ ...f, model: e.target.value })} />
-          <p className="text-xs text-faint">provider:model, for example openrouter:…, openai:…, anthropic:…, google:…, compat:llama3 for Ollama, or default.</p>
+          <Label htmlFor="ag-model-provider">Model</Label>
+          <ModelPicker idPrefix="ag-model" value={f.model} onChange={(model) => setF({ ...f, model })} statuses={statuses} allowDefault />
+          <p className="text-xs text-faint">
+            Missing a provider? <button type="button" onClick={onProviders} className="underline underline-offset-2 hover:text-foreground">Connect it in Providers</button>.
+          </p>
         </div>
 
         <div className="grid gap-1.5">

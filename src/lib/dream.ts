@@ -32,14 +32,14 @@ export async function dream(roomId: string) {
     .from(schema.memories)
     .where(or(eq(schema.memories.roomId, roomId), isNull(schema.memories.roomId)));
 
-  const spec = resolveSpec(process.env.DREAM_MODEL || process.env.ROUTER_MODEL || "default");
+  const spec = await resolveSpec(process.env.DREAM_MODEL || process.env.ROUTER_MODEL || "default");
   let facts: string[];
   let costUsd = 0;
   if (spec.startsWith("mock:")) {
     facts = [`(mock dream) ${fresh.length} messages reviewed; set a real model to extract memories.`];
   } else {
     const res = await generateText({
-      model: getModel(spec),
+      model: await getModel(spec),
       output: Output.object({
         schema: z.object({ memories: z.array(z.string().max(300)).max(12) }),
       }),

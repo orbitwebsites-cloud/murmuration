@@ -53,6 +53,46 @@ async function sharedMemory(roomId: string): Promise<string[]> {
   return rows.map((r) => r.content);
 }
 
+export type ProjectContext = { id: string; name: string; instructions: string; files: { name: string; content: string }[] };
+
+const PROJECT_INLINE_CHARS = 60_000; // file text placed straight in the prompt; the rest is reachable through tools
+
+async function projectFor(roomId: string): Promise<ProjectContext | null> {
+  const [room] = await db.select({ projectId: schema.rooms.projectId }).from(schema.rooms).where(eq(schema.rooms.id, roomId));
+  if (!room?.projectId) return null;
+  const [p] = await db.select().from(schema.projects).where(eq(schema.projects.id, room.projectId));
+  if (!p) return null;
+  const files = await db
+    .select({ name: schema.projectFiles.name, content: schema.projectFiles.content })
+    .from(schema.projectFiles)
+    .where(eq(schema.projectFiles.projectId, p.id))
+    .orderBy(asc(schema.projectFiles.name));
+  return { id: p.id, name: p.name, instructions: p.instructions, files };
+}
+
+function projectBlock(project: ProjectContext): string {
+  const parts = [`This chat belongs to the project "${project.name}".`];
+  if (project.instructions.trim()) parts.push(`Project instructions:\n${project.instructions.trim()}`);
+  if (project.files.length) {
+    let budget = PROJECT_INLINE_CHARS;
+    const inline: string[] = [];
+    const listed: string[] = [];
+    // Small files first, so more of them fit whole.
+    for (const f of [...project.files].sort((a, b) => a.content.length - b.content.length)) {
+      if (f.content.length <= budget) {
+        inline.push(`<file name="${f.name}">\n${f.content}\n</file>`);
+        budget -= f.content.length;
+      } else listed.push(`${f.name} (${f.content.length.toLocaleString()} characters)`);
+    }
+    parts.push(
+      `Project files (${project.files.length}). Use them as your source of truth and name the file when you rely on one.`,
+      ...inline,
+      listed.length ? `Not shown above, read them with read_project_file or search_project:\n${listed.map((l) => "- " + l).join("\n")}` : "",
+    );
+  }
+  return parts.filter(Boolean).join("\n\n");
+}
+
 /**
  * Floor manager. Explicit @mentions win (@all = everyone). Otherwise a cheap router model picks
  * who should speak, in order. It may pick nobody when the message isn't for the agents
@@ -65,12 +105,12 @@ async function pickSpeakers(agents: Agent[], history: Message[], text: string, h
   const explicit = [...new Set(tagged.filter((h) => handles.has(h)))];
   if (explicit.length) return { speakers: explicit, reason: "mentioned" };
 
-  const routerSpec = resolveSpec(process.env.ROUTER_MODEL || "default");
+  const routerSpec = await resolveSpec(process.env.ROUTER_MODEL || "default");
   if (routerSpec.startsWith("mock:")) return { speakers: agents.map((a) => a.handle), reason: "mock router: everyone" };
 
   try {
     const { output } = await generateText({
-      model: getModel(routerSpec),
+      model: await getModel(routerSpec),
       output: Output.object({
         schema: z.object({
           speakers: z.array(z.string()).describe("agent handles that should reply, in speaking order; [] if none"),
@@ -95,7 +135,7 @@ async function pickSpeakers(agents: Agent[], history: Message[], text: string, h
   }
 }
 
-function buildPrompt(agent: Agent, roster: Agent[], history: Message[], memory: string[]) {
+function buildPrompt(agent: Agent, roster: Agent[], history: Message[], memory: string[], project: ProjectContext | null) {
   const others = roster.filter((a) => a.id !== agent.id);
   const instructions = [
     agent.persona,
@@ -103,6 +143,7 @@ function buildPrompt(agent: Agent, roster: Agent[], history: Message[], memory: 
     others.length ? `Other agents here: ${others.map((a) => `@${a.handle} (${a.name})`).join(", ")}.` : "",
     "Rules: reply as yourself only, never write lines for other participants, do not prefix your reply with your name. Read what the other agents said first and do not repeat them: add, correct, or challenge. Keep it tight. To hand a question to another agent, @mention them.",
     "Use the remember tool when a decision, preference, or durable fact comes up. Use recall to check memory before asking the user something they may have told you.",
+    project ? projectBlock(project) : "",
     memory.length ? `Shared memory (facts this group has saved):\n${memory.map((m) => `- ${m}`).join("\n")}` : "",
   ]
     .filter(Boolean)
@@ -136,6 +177,7 @@ export async function runRoomTurn(opts: {
   const agents = await roomAgents(roomId);
   if (agents.length === 0) return emit({ type: "done" });
 
+  const project = await projectFor(roomId);
   let history = await recentMessages(roomId);
   const route = await pickSpeakers(agents, history, opts.content, opts.humansInRoom ?? 1);
   emit({ type: "route", ...route });
@@ -151,7 +193,7 @@ export async function runRoomTurn(opts: {
     const agent = agents.find((a) => a.handle === handle);
     if (!agent) continue;
     const memory = await sharedMemory(roomId);
-    const msg = await runAgent(agent, agents, history, memory, roomId, emit, opts.signal);
+    const msg = await runAgent(agent, agents, history, memory, project, roomId, emit, opts.signal);
     spoken.push(handle);
     if (!msg) continue;
     history = [...history, msg].slice(-HISTORY);
@@ -166,19 +208,19 @@ export async function runRoomTurn(opts: {
 }
 
 async function runAgent(
-  agent: Agent, roster: Agent[], history: Message[], memory: string[], roomId: string,
+  agent: Agent, roster: Agent[], history: Message[], memory: string[], project: ProjectContext | null, roomId: string,
   emit: (e: RoomEvent) => void, signal?: AbortSignal,
 ): Promise<Message | null> {
   const tempId = nanoid(8);
   emit({ type: "start", tempId, agent: { id: agent.id, name: agent.name, handle: agent.handle, color: agent.color } });
-  const { instructions, messages } = buildPrompt(agent, roster, history, memory);
+  const { instructions, messages } = buildPrompt(agent, roster, history, memory, project);
   let text = "";
   try {
     const result = streamText({
-      model: getModel(agent.model),
+      model: await getModel(agent.model),
       instructions,
       messages,
-      tools: agentTools({ roomId, agentId: agent.id, onTool: (name, detail) => emit({ type: "tool", tempId, name, detail }) }),
+      tools: agentTools({ roomId, agentId: agent.id, project, onTool: (name, detail) => emit({ type: "tool", tempId, name, detail }) }),
       stopWhen: isStepCount(4),
       abortSignal: signal,
     });

@@ -138,11 +138,12 @@ const CATEGORIES = [
   ] },
 ] as const;
 
-export function Welcome({ agents, onPick }: { agents: Agent[]; onPick: (text: string) => void }) {
+export function Welcome({ agents, onPick, project }: { agents: Agent[]; onPick: (text: string) => void; project?: string }) {
   const [cat, setCat] = useState<(typeof CATEGORIES)[number]["id"]>("debate");
   const active = CATEGORIES.find((c) => c.id === cat)!;
   return (
     <motion.div {...enter} className="mx-auto flex w-full max-w-2xl flex-col px-1 pt-[14vh]">
+      {project && <p className="mb-2 text-sm text-faint">New chat in {project}</p>}
       <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Ask the room.</h1>
       <p className="mt-2 text-[15px] text-muted-foreground">
         {agents.length

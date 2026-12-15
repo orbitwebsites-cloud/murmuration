@@ -57,6 +57,19 @@ const DDL = [
   `CREATE TABLE IF NOT EXISTS activity (
     id text PRIMARY KEY, room_id text, agent_id text, kind text NOT NULL, detail text NOT NULL,
     cost_usd double precision NOT NULL DEFAULT 0, created_at timestamp NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS projects (
+    id text PRIMARY KEY, name text NOT NULL, instructions text NOT NULL DEFAULT '',
+    created_at timestamp NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS project_files (
+    id text PRIMARY KEY, project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name text NOT NULL, size integer NOT NULL DEFAULT 0, content text NOT NULL,
+    created_at timestamp NOT NULL DEFAULT now())`,
+  `CREATE INDEX IF NOT EXISTS project_files_project_idx ON project_files(project_id)`,
+  `ALTER TABLE rooms ADD COLUMN IF NOT EXISTS project_id text`,
+  `CREATE TABLE IF NOT EXISTS provider_settings (
+    id text PRIMARY KEY, api_key_enc text, key_hint text, base_url text,
+    updated_at timestamp NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS app_settings (key text PRIMARY KEY, value text NOT NULL)`,
 ];
 
 /** Creates tables and seeds default agents once per process. Call at the top of every route. */

@@ -1,7 +1,11 @@
 "use client";
-import type { Agent, Room, Message, Memory, Activity } from "./schema";
+import type { Agent, Room, Message, Memory, Activity, Project } from "./schema";
+import type { ProviderStatus } from "./providers";
 
-export type { Agent, Room, Message, Memory, Activity };
+export type { Agent, Room, Message, Memory, Activity, ProviderStatus };
+export type ProjectSummary = Project & { fileCount: number; chars: number };
+export type ProjectFileInfo = { id: string; name: string; size: number; createdAt: string };
+export type ProvidersState = { providers: ProviderStatus[]; defaultModel: string; envDefaultModel: string };
 export type RoomState = {
   room: Room;
   messages: Message[];
@@ -15,9 +19,52 @@ export class AuthError extends Error {
   name = "AuthError";
 }
 
-function headers(): HeadersInit {
+function authHeader(): Record<string, string> {
   const pw = typeof window !== "undefined" ? localStorage.getItem("rt_pw") : null;
-  return { "content-type": "application/json", ...(pw ? { "x-app-password": pw } : {}) };
+  return pw ? { "x-app-password": pw } : {};
+}
+
+function headers(): HeadersInit {
+  return { "content-type": "application/json", ...authHeader() };
+}
+
+export type UploadResult = { added: { name: string; size: number; truncated: boolean }[]; skipped: { name: string; reason: string }[] };
+
+/**
+ * Uploads files to a project in batches of about 4 MB, so each request stays under
+ * serverless body limits. "path" keeps folder structure for folder imports.
+ */
+export async function uploadProjectFiles(
+  projectId: string,
+  files: { file: File; path: string }[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<UploadResult> {
+  const LIMIT = 4_000_000;
+  const batches: { file: File; path: string }[][] = [];
+  let cur: { file: File; path: string }[] = [];
+  let size = 0;
+  for (const f of files) {
+    if (cur.length && size + f.file.size > LIMIT) { batches.push(cur); cur = []; size = 0; }
+    cur.push(f);
+    size += f.file.size;
+  }
+  if (cur.length) batches.push(cur);
+  const out: UploadResult = { added: [], skipped: [] };
+  let done = 0;
+  for (const batch of batches) {
+    const form = new FormData();
+    form.set("projectId", projectId);
+    for (const f of batch) form.append("files", f.file, f.path);
+    const res = await fetch("/api/projects/files", { method: "POST", headers: authHeader(), body: form });
+    if (res.status === 401) throw new AuthError("password required");
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
+    out.added.push(...(data as UploadResult).added);
+    out.skipped.push(...(data as UploadResult).skipped);
+    done += batch.length;
+    onProgress?.(done, files.length);
+  }
+  return out;
 }
 
 export async function api<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
