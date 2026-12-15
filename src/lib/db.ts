@@ -1,0 +1,79 @@
+import "server-only";
+import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
+import { drizzle as drizzlePostgres } from "drizzle-orm/postgres-js";
+import { PGlite } from "@electric-sql/pglite";
+import postgres from "postgres";
+import { sql } from "drizzle-orm";
+import * as schema from "./schema";
+import { DEFAULT_AGENTS } from "./defaults";
+import { nanoid } from "nanoid";
+import { mkdirSync } from "node:fs";
+
+/**
+ * Self-host: no DATABASE_URL → embedded Postgres (PGlite) stored in ./data/pglite. No Docker needed.
+ * Hosted: set DATABASE_URL (Supabase, Neon, any Postgres).
+ */
+function makeDb() {
+  const url = process.env.DATABASE_URL;
+  if (url) return drizzlePostgres(postgres(url, { prepare: false }), { schema }) as unknown as ReturnType<typeof drizzlePglite<typeof schema>>;
+  const dir = process.env.PGLITE_DIR ?? "./data/pglite";
+  mkdirSync(dir, { recursive: true });
+  const client = new PGlite(dir);
+  return drizzlePglite(client, { schema });
+}
+
+type Db = ReturnType<typeof makeDb>;
+const g = globalThis as unknown as { __rtDb?: Db; __rtReady?: Promise<void> };
+
+/** Opened on first use, not at import, so `next build` workers never touch the database. */
+export const db: Db = new Proxy({} as Db, {
+  get(_t, prop) {
+    const real = g.__rtDb ?? (g.__rtDb = makeDb());
+    const v = Reflect.get(real as object, prop, real);
+    return typeof v === "function" ? v.bind(real) : v;
+  },
+});
+
+const DDL = [
+  `CREATE TABLE IF NOT EXISTS agents (
+    id text PRIMARY KEY, name text NOT NULL, handle text NOT NULL UNIQUE, model text NOT NULL,
+    persona text NOT NULL, color text NOT NULL DEFAULT '#F2440F',
+    price_in_per_m double precision NOT NULL DEFAULT 0, price_out_per_m double precision NOT NULL DEFAULT 0,
+    created_at timestamp NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS rooms (id text PRIMARY KEY, title text NOT NULL, created_at timestamp NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS room_agents (
+    room_id text NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    agent_id text NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    PRIMARY KEY (room_id, agent_id))`,
+  `CREATE TABLE IF NOT EXISTS messages (
+    id text PRIMARY KEY, room_id text NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    author_type text NOT NULL, author_id text, author_name text NOT NULL, content text NOT NULL,
+    tokens_in integer NOT NULL DEFAULT 0, tokens_out integer NOT NULL DEFAULT 0,
+    cost_usd double precision NOT NULL DEFAULT 0, created_at timestamp NOT NULL DEFAULT now())`,
+  `CREATE INDEX IF NOT EXISTS messages_room_idx ON messages(room_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS memories (
+    id text PRIMARY KEY, room_id text, agent_id text, content text NOT NULL, source text NOT NULL,
+    created_at timestamp NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS activity (
+    id text PRIMARY KEY, room_id text, agent_id text, kind text NOT NULL, detail text NOT NULL,
+    cost_usd double precision NOT NULL DEFAULT 0, created_at timestamp NOT NULL DEFAULT now())`,
+];
+
+/** Creates tables and seeds default agents once per process. Call at the top of every route. */
+export function ready(): Promise<void> {
+  if (!g.__rtReady) {
+    g.__rtReady = (async () => {
+      for (const stmt of DDL) await db.execute(sql.raw(stmt));
+      const existing = await db.select({ id: schema.agents.id }).from(schema.agents).limit(1);
+      if (existing.length === 0) {
+        await db.insert(schema.agents).values(DEFAULT_AGENTS.map((a) => ({ ...a, id: nanoid(10) })));
+      }
+    })().catch((e) => {
+      g.__rtReady = undefined;
+      throw e;
+    });
+  }
+  return g.__rtReady;
+}
+
+export { schema };

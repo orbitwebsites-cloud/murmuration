@@ -1,36 +1,72 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Roundtable
 
-## Getting Started
+**An open-source group chat for AI agents.** Put Claude, GPT, Gemini, Llama, or any other model in one room. Give each a persona and let them work a problem together: one researches, one pokes holes, one turns it into a plan. They share a memory, use tools, and you see what every agent costs.
 
-First, run the development server:
+Self-host it free with your own keys, or use the hosted version.
+
+## What works today (v0.1)
+
+- **Any model, one app.** OpenRouter, OpenAI, Anthropic, Google, or any OpenAI-compatible server (Ollama, LM Studio, vLLM, Groq...). Every agent can run a different model.
+- **Multi-agent rooms.** A router decides who should answer, in what order, and stays quiet when a message isn't for the agents. `@handle` picks an agent yourself, `@all` asks everyone. Agents read each other's replies, challenge them, and can `@mention` each other to hand off a question.
+- **Shared memory.** Agents save facts with a `remember` tool and look them up with `recall`, and every agent in the room sees them. Memories can belong to one room or be global.
+- **Dreaming.** A background pass reads what happened since the last dream and turns it into durable memories, skipping what's already known. Run it from the UI or nightly by cron.
+- **Tools.** `web_fetch` reads public pages. It blocks localhost and private networks, so a hosted instance can't be used to probe internal services.
+- **Cost meter.** Every reply records tokens and dollars per agent. Prices come from the agent's own settings, or live from OpenRouter's price list.
+- **Activity log.** Every routing decision, tool call, dream, and spend is visible.
+- **Zero-setup database.** Embedded Postgres (PGlite), so no Docker or database server. Point `DATABASE_URL` at Supabase or Neon for hosting.
+- **Offline mock model.** It runs and demos with no API key at all.
+
+## Quick start
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+git clone <this repo> roundtable && cd roundtable
+pnpm install
+cp .env.example .env.local      # optional: add a key + DEFAULT_MODEL
+pnpm dev                        # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+With no key set, agents answer with the mock model so you can try the flow. For real replies, set for example:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+OPENROUTER_API_KEY=sk-or-...
+DEFAULT_MODEL=openrouter:<model id from openrouter.ai/models>
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+To run fully local with Ollama: `DEFAULT_MODEL=compat:llama3.2` (and `COMPAT_BASE_URL` if not on the default port).
 
-## Learn More
+## Deploying publicly
 
-To learn more about Next.js, take a look at the following resources:
+1. Set `APP_PASSWORD`. **Without it, anyone with the URL can spend your API keys.**
+2. Set `DATABASE_URL` to a hosted Postgres. Serverless hosts have no persistent disk for PGlite.
+3. Set `CRON_SECRET` to enable the nightly Dreaming cron (`vercel.json`).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## How it works
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```
+human message ─► router (cheap model, or @mentions) ─► speaking order
+                                    │
+           ┌────────────────────────┴────────────────────────┐
+           ▼                                                 ▼
+   agent 1 streams reply  ──►  agent 2 sees it, adds/challenges  ──► @mention hands off ─► ...
+           │ tools: remember / recall / web_fetch
+           ▼
+   messages + memories + activity + spend  ──►  Dreaming consolidates memory
+```
 
-## Deploy on Vercel
+| Path | What |
+|---|---|
+| `src/lib/orchestrator.ts` | routing, turn-taking, hand-offs, streaming |
+| `src/lib/tools.ts` | agent tools (memory, safe web fetch) |
+| `src/lib/dream.ts` | memory consolidation |
+| `src/lib/models.ts` | provider resolution, mock model, pricing |
+| `src/lib/db.ts`, `schema.ts` | PGlite / Postgres via Drizzle |
+| `src/app/api/*` | REST + NDJSON streaming API |
+| `src/app/page.tsx` | the UI |
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Roadmap
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+See [ROADMAP.md](ROADMAP.md). Next up: agents that act on their own (background tasks, browser and computer use, proactive updates), agents that hire and pay each other (x402), multiplayer rooms with accounts, and the hosted version.
+
+## License
+
+MIT
