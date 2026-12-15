@@ -62,7 +62,7 @@ function mockModel(): LanguageModel {
       const sys = prompt.find((m) => m.role === "system");
       const sysText = typeof sys?.content === "string" ? sys.content : "";
       const who = /You are ([A-Za-z]+)/.exec(sysText)?.[1] ?? "Agent";
-      const text = `(${who}, mock model) I'd answer here. Set DEFAULT_MODEL and a provider key in .env.local to get real replies.`;
+      const text = `**${who}** here, running in *mock mode*, so this reply is a placeholder.\n\nTo get real answers:\n\n1. Add a provider key to \`.env.local\` (OpenRouter is one key for every model)\n2. Set \`DEFAULT_MODEL\`, for example:\n\n\`\`\`bash\nOPENROUTER_API_KEY=sk-or-...\nDEFAULT_MODEL=openrouter:<model id>\n\`\`\`\n\nThen restart the app and ask again.`;
       const words = text.split(/(?<= )/);
       return {
         stream: simulateReadableStream({
