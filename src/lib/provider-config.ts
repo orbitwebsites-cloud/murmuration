@@ -22,7 +22,19 @@ const invalidate = () => (g.__rtProv = undefined);
 
 const envBase = (p: ProviderDef) => process.env[`${p.id.toUpperCase()}_BASE_URL`];
 
+/** Model servers added under Environments act as providers with id "env_<environment id>". */
+async function envProvider(id: string) {
+  if (!id.startsWith("env_")) return null;
+  const [e] = await db.select().from(schema.environments).where(eq(schema.environments.id, id.slice(4)));
+  if (!e || e.kind !== "models") return null;
+  const def: ProviderDef = { id, name: e.name, kind: "compat", env: "", baseURL: e.url, local: true, example: "llama3.2" };
+  const key = e.tokenEnc ? decrypt(e.tokenEnc) : null;
+  return { def, apiKey: key, source: "local" as ProviderStatus["source"], keyHint: e.tokenHint, baseUrl: e.url.replace(/\/+$/, ""), customBaseUrl: true };
+}
+
 export async function resolveProvider(id: string) {
+  const fromEnv = await envProvider(id);
+  if (fromEnv) return fromEnv;
   const def = providerById(id);
   if (!def) throw new Error(`Unknown model provider "${id}". Open Providers to see the list.`);
   const row = (await rows()).get(id);
@@ -39,12 +51,20 @@ export async function resolveProvider(id: string) {
 }
 
 export async function providerStatuses(): Promise<ProviderStatus[]> {
-  return Promise.all(
+  const builtIn = await Promise.all(
     PROVIDERS.map(async (p) => {
       const r = await resolveProvider(p.id);
       return { id: p.id, connected: !!r.apiKey || !!p.local, source: r.source, keyHint: r.keyHint, baseUrl: r.baseUrl, customBaseUrl: r.customBaseUrl };
     }),
   );
+  const servers = await db.select().from(schema.environments).where(eq(schema.environments.kind, "models"));
+  return [
+    ...servers.map((e) => ({
+      id: `env_${e.id}`, name: e.name, env: true, connected: true, source: "local" as const,
+      keyHint: e.tokenHint, baseUrl: e.url, customBaseUrl: true,
+    })),
+    ...builtIn,
+  ];
 }
 
 /** apiKey: string saves it, null removes it, undefined leaves it. Same for baseUrl. */

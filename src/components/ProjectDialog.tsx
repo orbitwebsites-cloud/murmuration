@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FileText, FolderUp, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
-import { api, uploadProjectFiles, type ProjectFileInfo, type ProjectSummary } from "@/lib/client";
+import { api, uploadProjectFiles, type EnvironmentInfo, type ProjectFileInfo, type ProjectSummary } from "@/lib/client";
+import { selectClass } from "./ModelPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -51,11 +52,13 @@ export function ProjectDialog(props: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   project: ProjectSummary | null; // null = create
+  machines: EnvironmentInfo[];
   onSaved: (p: ProjectSummary | null, opts?: { created?: boolean }) => void;
 }) {
   const editing = props.project;
   const [name, setName] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [environmentId, setEnvironmentId] = useState("");
   const [files, setFiles] = useState<ProjectFileInfo[] | null>(null);
   const [queued, setQueued] = useState<Picked[]>([]);
   const [progress, setProgress] = useState<string | null>(null);
@@ -78,6 +81,7 @@ export function ProjectDialog(props: {
     const t = setTimeout(() => {
       setName(editing?.name ?? "");
       setInstructions(editing?.instructions ?? "");
+      setEnvironmentId(editing?.environmentId ?? "");
       setQueued([]);
       setProgress(null);
       setConfirmDelete(false);
@@ -122,7 +126,7 @@ export function ProjectDialog(props: {
   }
 
   async function submit() {
-    const body = { name: name.trim(), instructions };
+    const body = { name: name.trim(), instructions, environmentId: environmentId || null };
     if (!body.name) return toast.error("Give the project a name.");
     try {
       if (editing) {
@@ -187,6 +191,17 @@ export function ProjectDialog(props: {
             <Label htmlFor="pj-ins">Instructions <span className="font-normal text-faint">(optional)</span></Label>
             <Textarea id="pj-ins" value={instructions} onChange={(e) => setInstructions(e.target.value)} maxLength={8000} rows={3} placeholder="Context every agent should know, like the audience, tone, or constraints." />
           </div>
+
+          {props.machines.length > 0 && (
+            <div className="grid gap-1.5">
+              <Label htmlFor="pj-env">Machine</Label>
+              <select id="pj-env" className={selectClass} value={environmentId} onChange={(e) => setEnvironmentId(e.target.value)}>
+                <option value="">None</option>
+                {props.machines.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              </select>
+              <p className="text-xs text-faint">New chats in this project start on this machine, so agents can run commands and edit files there.</p>
+            </div>
+          )}
 
           <div className="grid gap-1.5">
             <Label>Knowledge files</Label>

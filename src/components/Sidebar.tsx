@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ChevronRight, Folder, FolderOpen, FolderPlus, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings2, SquarePen, Trash2, Users } from "lucide-react";
+import { ChevronRight, Folder, FolderOpen, FolderPlus, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Server, Settings2, SquarePen, Trash2, Users } from "lucide-react";
 import type { Agent, ProjectSummary, Room } from "@/lib/client";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -37,6 +37,8 @@ export type SidebarProps = {
   onAgents: () => void;
   onSearch: () => void;
   onProviders: () => void;
+  onEnvironments: () => void;
+  machineCount: number;
   onNewProject: () => void;
   onEditProject: (p: ProjectSummary) => void;
   /** Desktop only: switch between the full sidebar and the icon rail. */
@@ -64,6 +66,7 @@ export function SidebarRail(props: SidebarProps) {
       <RailButton label="Search chats" kbd="Ctrl K" onClick={props.onSearch}><Search /></RailButton>
       <RailButton label="New project" onClick={props.onNewProject}><FolderPlus /></RailButton>
       <div className="mt-auto flex flex-col items-center gap-1">
+        <RailButton label="Environments" onClick={props.onEnvironments}><Server /></RailButton>
         <RailButton label="Providers" onClick={props.onProviders}><Plug /></RailButton>
         <RailButton label="Agents" onClick={props.onAgents}><Users /></RailButton>
       </div>
@@ -224,6 +227,11 @@ export function Sidebar(props: SidebarProps) {
       </nav>
 
       <div className="grid shrink-0 gap-0.5 border-t border-sidebar-border p-2">
+        <button onClick={props.onEnvironments} className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:min-h-11">
+          <Server className="size-3.5 shrink-0" />
+          <span className="flex-1">Environments</span>
+          <span className="text-xs text-faint">{props.machineCount ? `${props.machineCount} ${props.machineCount === 1 ? "machine" : "machines"}` : "Add a machine"}</span>
+        </button>
         <button onClick={props.onProviders} className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:min-h-11">
           <Plug className="size-3.5 shrink-0" />
           <span className="flex-1">Providers</span>

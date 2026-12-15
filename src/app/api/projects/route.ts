@@ -24,7 +24,7 @@ export async function GET(req: Request) {
   return Response.json(rows);
 }
 
-const Input = z.object({ name: z.string().trim().min(1).max(60), instructions: z.string().max(8000).optional() });
+const Input = z.object({ name: z.string().trim().min(1).max(60), instructions: z.string().max(8000).optional(), environmentId: z.string().nullable().optional() });
 
 export async function POST(req: Request) {
   const denied = await guard(req);
@@ -33,7 +33,7 @@ export async function POST(req: Request) {
   if (!parsed.success) return bad("name required (1-60 characters)");
   const [p] = await db
     .insert(schema.projects)
-    .values({ id: nanoid(10), name: parsed.data.name, instructions: parsed.data.instructions ?? "" })
+    .values({ id: nanoid(10), name: parsed.data.name, instructions: parsed.data.instructions ?? "", environmentId: parsed.data.environmentId ?? null })
     .returning();
   return Response.json(p);
 }

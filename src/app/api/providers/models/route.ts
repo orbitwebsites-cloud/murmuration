@@ -9,7 +9,7 @@ export async function GET(req: Request) {
   const denied = await guard(req);
   if (denied) return denied;
   const id = new URL(req.url).searchParams.get("id") ?? "";
-  if (!providerById(id)) return bad("unknown provider", 404);
+  if (!providerById(id) && !id.startsWith("env_")) return bad("unknown provider", 404);
   try {
     return Response.json({ models: await listModels(id) });
   } catch (e) {

@@ -18,6 +18,7 @@ export const projects = pgTable("projects", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   instructions: text("instructions").notNull().default(""),
+  environmentId: text("environment_id"), // new chats in the project use this environment
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
@@ -46,10 +47,42 @@ export const appSettings = pgTable("app_settings", {
   value: text("value").notNull(),
 });
 
+/**
+ * A place outside the app, usually reached over Tailscale.
+ *   machine: runs murmuration-runner; agents list, read and write files and run commands there.
+ *   models:  an OpenAI-compatible model server (Ollama, LM Studio, vLLM), usable as provider "env_<id>".
+ */
+export const environments = pgTable("environments", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  kind: text("kind").notNull(), // "machine" | "models"
+  url: text("url").notNull(), // e.g. http://100.101.102.103:7717 or http://box.tail1234.ts.net:7717
+  tokenEnc: text("token_enc"), // runner token or model server key, AES-256-GCM
+  tokenHint: text("token_hint"),
+  policy: text("policy").notNull().default("approve"), // "approve" | "allowlist" | "auto"
+  allowlist: text("allowlist").notNull().default(""), // one command prefix per line
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+/** Something an agent asked to do on a machine that waits for a human: run a command or write a file. */
+export const actions = pgTable("actions", {
+  id: text("id").primaryKey(),
+  roomId: text("room_id").notNull().references(() => rooms.id, { onDelete: "cascade" }),
+  agentId: text("agent_id"),
+  environmentId: text("environment_id").notNull(),
+  kind: text("kind").notNull(), // "exec" | "write"
+  input: text("input").notNull(), // JSON: { command, cwd } or { path, content }
+  status: text("status").notNull().default("pending"), // pending | denied | done | failed
+  output: text("output"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  decidedAt: timestamp("decided_at"),
+});
+
 export const rooms = pgTable("rooms", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
   projectId: text("project_id"),
+  environmentId: text("environment_id"), // machine the agents in this chat work on
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
@@ -103,3 +136,5 @@ export type ProjectFile = typeof projectFiles.$inferSelect;
 export type Message = typeof messages.$inferSelect;
 export type Memory = typeof memories.$inferSelect;
 export type Activity = typeof activity.$inferSelect;
+export type Environment = typeof environments.$inferSelect;
+export type Action = typeof actions.$inferSelect;

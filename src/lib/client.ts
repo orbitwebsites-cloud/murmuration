@@ -1,9 +1,11 @@
 "use client";
-import type { Agent, Room, Message, Memory, Activity, Project } from "./schema";
+import type { Agent, Room, Message, Memory, Activity, Project, Environment, Action } from "./schema";
 import type { ProviderStatus } from "./providers";
 
-export type { Agent, Room, Message, Memory, Activity, ProviderStatus };
+export type { Agent, Room, Message, Memory, Activity, ProviderStatus, Action };
 export type ProjectSummary = Project & { fileCount: number; chars: number };
+export type EnvironmentInfo = Omit<Environment, "tokenEnc"> & { tailscale: boolean };
+export type Health = { ok: boolean; ms: number; error?: string; detail?: Record<string, unknown> };
 export type ProjectFileInfo = { id: string; name: string; size: number; createdAt: string };
 export type ProvidersState = { providers: ProviderStatus[]; defaultModel: string; envDefaultModel: string };
 export type RoomState = {
@@ -13,6 +15,7 @@ export type RoomState = {
   memories: Memory[];
   activity: Activity[];
   spend: Record<string, number>;
+  actions: Action[];
 };
 
 export class AuthError extends Error {
@@ -80,10 +83,22 @@ export async function api<T>(path: string, init?: { method?: string; body?: unkn
 }
 
 /** POST a message and yield the room's NDJSON events as they arrive. */
-export async function* sendMessage(body: { roomId: string; content: string; authorName: string }, signal?: AbortSignal) {
-  const res = await fetch("/api/rooms/send", { method: "POST", headers: headers(), body: JSON.stringify(body), signal });
+export function sendMessage(body: { roomId: string; content: string; authorName: string }, signal?: AbortSignal) {
+  return roomEvents("/api/rooms/send", body, signal);
+}
+
+/** Approve or deny an action an agent queued; on approve the agent's follow-up streams back. */
+export function decideAction(id: string, decision: "approve" | "deny", signal?: AbortSignal) {
+  return roomEvents("/api/actions", { id, decision }, signal);
+}
+
+async function* roomEvents(path: string, body: unknown, signal?: AbortSignal) {
+  const res = await fetch(path, { method: "POST", headers: headers(), body: JSON.stringify(body), signal });
   if (res.status === 401) throw new AuthError("password required");
-  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok || !res.body) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
+  }
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = "";

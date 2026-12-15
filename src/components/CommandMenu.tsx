@@ -1,6 +1,6 @@
 "use client";
 
-import { FolderPlus, MessageSquare, PanelLeft, PanelRight, Plug, SquarePen, Users } from "lucide-react";
+import { FolderPlus, MessageSquare, PanelLeft, PanelRight, Plug, Server, SquarePen, Users } from "lucide-react";
 import type { Agent, Room } from "@/lib/client";
 import {
   CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator, CommandShortcut,
@@ -20,6 +20,7 @@ export function CommandMenu(props: {
   onAsk: (handle: string) => void;
   onAgents: () => void;
   onProviders: () => void;
+  onEnvironments: () => void;
   onNewProject: () => void;
   onToggleSidebar: () => void;
   onToggleInsights: () => void;
@@ -36,6 +37,7 @@ export function CommandMenu(props: {
             <CommandItem onSelect={run(props.onAgents)}><Users /> Manage agents</CommandItem>
             <CommandItem onSelect={run(props.onNewProject)}><FolderPlus /> New project or import files</CommandItem>
             <CommandItem onSelect={run(props.onProviders)}><Plug /> Providers and API keys</CommandItem>
+            <CommandItem onSelect={run(props.onEnvironments)}><Server /> Environments: machines and model servers</CommandItem>
             <CommandItem onSelect={run(props.onToggleSidebar)}><PanelLeft /> Toggle sidebar <CommandShortcut>Ctrl B</CommandShortcut></CommandItem>
             {props.hasRoom && <CommandItem onSelect={run(props.onToggleInsights)}><PanelRight /> Toggle memory panel</CommandItem>}
           </CommandGroup>

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { motion } from "motion/react";
-import { Check, Copy, Wrench } from "lucide-react";
+import { Check, ChevronRight, Copy, FilePen, Loader2, TerminalSquare, Wrench, X } from "lucide-react";
 import { usd, type Agent, type Message } from "@/lib/client";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "./Markdown";
@@ -194,5 +194,91 @@ export function TranscriptSkeleton() {
         </div>
       ))}
     </div>
+  );
+}
+
+type ActionView = { id: string; kind: string; input: string; status: string; output: string | null };
+
+/**
+ * A command or file write an agent wants to make on a machine. Pending ones wait for the user;
+ * the card then turns into the result, so the transcript reads like a terminal log.
+ */
+export function ActionCard(props: {
+  action: ActionView;
+  envName: string;
+  agentName?: string;
+  agentColor?: string;
+  disabled?: boolean;
+  onDecide: (decision: "approve" | "deny") => void;
+}) {
+  const { action } = props;
+  const input = (() => {
+    try { return JSON.parse(action.input) as { command?: string; cwd?: string; path?: string; content?: string }; } catch { return {}; }
+  })();
+  const isExec = action.kind === "exec";
+  const [open, setOpen] = useState(action.status === "pending" || action.status === "failed");
+  const Icon = isExec ? TerminalSquare : FilePen;
+  const state = {
+    pending: { label: "Waiting for you", cls: "text-foreground" },
+    running: { label: `Running on ${props.envName}`, cls: "text-muted-foreground" },
+    done: { label: isExec ? "Ran" : "Written", cls: "text-muted-foreground" },
+    failed: { label: "Failed", cls: "text-destructive" },
+    denied: { label: "Denied", cls: "text-faint" },
+  }[action.status] ?? { label: action.status, cls: "text-faint" };
+
+  return (
+    <motion.div {...enter} className={cn("overflow-hidden rounded-lg border bg-background/40", action.status === "pending" && "border-ring/60")}>
+      <div className="flex items-center gap-2 px-3 py-2 text-xs">
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="text-muted-foreground">
+          {props.agentName ? <span style={{ color: props.agentColor }}>{props.agentName}</span> : "An agent"}
+          {isExec ? " wants to run on " : " wants to write a file on "}
+          <span className="text-foreground">{props.envName}</span>
+        </span>
+        <span className={cn("ml-auto flex items-center gap-1.5", state.cls)}>
+          {action.status === "running" && <Loader2 className="size-3 animate-spin" />}
+          {action.status === "done" && <Check className="size-3" />}
+          {action.status === "failed" && <X className="size-3" />}
+          {state.label}
+        </span>
+      </div>
+      <div className="border-t bg-black/40 px-3 py-2 font-mono text-[13px] break-all whitespace-pre-wrap">
+        {isExec ? (
+          <>
+            <span className="text-faint select-none">$ </span>{input.command}
+            {input.cwd && input.cwd !== "." && <span className="text-faint">{`  # in ${input.cwd}`}</span>}
+          </>
+        ) : (
+          <>
+            {input.path}
+            <span className="text-faint">{`  (${(input.content ?? "").split("\n").length} lines)`}</span>
+          </>
+        )}
+      </div>
+      {!isExec && action.status === "pending" && input.content && (
+        <pre className="max-h-56 overflow-auto border-t px-3 py-2 font-mono text-xs text-muted-foreground">{input.content.slice(0, 6000)}</pre>
+      )}
+      {action.output && (
+        <div className="border-t">
+          <button
+            onClick={() => setOpen((o) => !o)}
+            aria-expanded={open}
+            className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-xs text-muted-foreground hover:text-foreground"
+          >
+            <ChevronRight className={cn("size-3 transition-transform", open && "rotate-90")} /> Output
+          </button>
+          {open && <pre className="max-h-72 overflow-auto px-3 pb-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">{action.output}</pre>}
+        </div>
+      )}
+      {action.status === "pending" && (
+        <div className="flex flex-wrap items-center gap-2 border-t px-3 py-2">
+          <Button size="sm" disabled={props.disabled} onClick={() => props.onDecide("approve")}>
+            {isExec ? "Run it" : "Write file"}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={props.disabled} onClick={() => props.onDecide("deny")}>Deny</Button>
+          <span className="text-xs text-faint">Only approve what you understand.</span>
+        </div>
+      )}
+    </motion.div>
   );
 }

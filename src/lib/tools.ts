@@ -6,11 +6,22 @@ import { and, desc, eq, ilike, isNull, or } from "drizzle-orm";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { db, schema } from "./db";
+import type { Action, Environment } from "./schema";
+import { allowedByList, executeAction, runnerCall, describeAction, type ActionInput } from "./environments";
+
+export type MachineContext = Environment & { token: string | null; platformHint?: string };
 
 export type ToolEvent = (name: string, detail: string) => void;
 
 /** Tools every agent gets. Each call is logged to the activity feed and surfaced live in the room. */
-export function agentTools(ctx: { roomId: string; agentId: string; project?: { name: string; files: { name: string; content: string }[] } | null; onTool: ToolEvent }) {
+export function agentTools(ctx: {
+  roomId: string;
+  agentId: string;
+  project?: { name: string; files: { name: string; content: string }[] } | null;
+  machine?: MachineContext | null;
+  onTool: ToolEvent;
+  onAction?: (a: Action) => void;
+}) {
   const log = async (name: string, detail: string) => {
     ctx.onTool(name, detail);
     await db.insert(schema.activity).values({
@@ -56,8 +67,75 @@ export function agentTools(ctx: { roomId: string; agentId: string; project?: { n
       }
     : {};
 
+  const machine = ctx.machine;
+  /**
+   * Commands and writes go through the environment policy: auto runs them, allowlist runs
+   * matching commands, anything else becomes an action card the user approves in the chat.
+   */
+  const gated = async (kind: "exec" | "write", input: ActionInput) => {
+    if (!machine) return { error: "No machine attached to this chat" };
+    const autoOk =
+      machine.policy === "auto" ||
+      (machine.policy === "allowlist" && kind === "exec" && "command" in input && allowedByList(input.command, machine.allowlist));
+    const [action] = await db
+      .insert(schema.actions)
+      .values({
+        id: nanoid(12), roomId: ctx.roomId, agentId: ctx.agentId, environmentId: machine.id, kind,
+        input: JSON.stringify(input), status: autoOk ? "running" : "pending",
+      })
+      .returning();
+    await log(kind === "exec" ? "machine_run" : "machine_write", `${machine.name}: ${describeAction(kind, input)}${autoOk ? "" : " (waiting for approval)"}`);
+    if (!autoOk) {
+      ctx.onAction?.(action);
+      return {
+        status: "waiting_for_approval",
+        note: "The user has to approve this in the chat. Stop calling tools now and tell them in one short line what you want to do and why. The result is sent to you when it runs.",
+      };
+    }
+    const r = await executeAction(machine, kind, input);
+    const [done] = await db
+      .update(schema.actions)
+      .set({ status: r.ok ? "done" : "failed", output: r.output, decidedAt: new Date() })
+      .where(eq(schema.actions.id, action.id))
+      .returning();
+    ctx.onAction?.(done);
+    return { ok: r.ok, result: r.output };
+  };
+
+  const machineTools: ToolSet = machine
+    ? {
+        machine_list: tool({
+          description: `List a folder on the machine "${machine.name}". Paths are relative to its workspace folder.`,
+          inputSchema: z.object({ path: z.string().default(".") }),
+          execute: async ({ path }) => {
+            await log("machine_list", `${machine.name}: ${path}`);
+            try { return await runnerCall(machine, "/list", { path }); } catch (e) { return { error: (e as Error).message }; }
+          },
+        }),
+        machine_read: tool({
+          description: `Read a text file on "${machine.name}". Long files come in pages: pass offset to continue.`,
+          inputSchema: z.object({ path: z.string().min(1), offset: z.number().int().min(0).optional() }),
+          execute: async ({ path, offset }) => {
+            await log("machine_read", `${machine.name}: ${path}`);
+            try { return await runnerCall(machine, "/read", { path, offset: offset ?? 0 }); } catch (e) { return { error: (e as Error).message }; }
+          },
+        }),
+        machine_run: tool({
+          description: `Run a shell command on "${machine.name}" (${machine.platformHint ?? "shell"}). ${machine.policy === "auto" ? "It runs right away." : "The user may have to approve it first."} Returns the exit code and output. Prefer one clear command over long chains.`,
+          inputSchema: z.object({ command: z.string().min(1).max(4000), cwd: z.string().optional().describe("folder relative to the workspace folder") }),
+          execute: async ({ command, cwd }) => gated("exec", { command, cwd }),
+        }),
+        machine_write: tool({
+          description: `Create or overwrite a text file on "${machine.name}".${machine.policy === "auto" ? "" : " The user approves it first."}`,
+          inputSchema: z.object({ path: z.string().min(1), content: z.string().max(2_000_000) }),
+          execute: async ({ path, content }) => gated("write", { path, content }),
+        }),
+      }
+    : {};
+
   return {
     ...projectTools,
+    ...machineTools,
     remember: tool({
       description:
         "Save a durable fact to the room's shared memory, visible to every agent. Use for decisions, preferences, and facts worth keeping. One fact per call.",

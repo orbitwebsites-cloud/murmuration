@@ -53,6 +53,8 @@ export function splitSpec(spec: string): { provider: string; model: string } {
 /** What the browser learns about a provider. Never contains a key. */
 export type ProviderStatus = {
   id: string;
+  name?: string; // set for model-server environments, which are not in PROVIDERS
+  env?: boolean; // a model server added under Environments
   connected: boolean;
   source: "app" | "env" | "local" | null;
   keyHint: string | null;

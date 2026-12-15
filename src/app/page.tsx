@@ -2,17 +2,18 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { PanelLeftOpen, SquarePen, PanelRight, Lock, Folder } from "lucide-react";
+import { PanelLeftOpen, SquarePen, PanelRight, Lock, Folder, Server } from "lucide-react";
 import { toast } from "sonner";
-import { api, sendMessage, AuthError, type Agent, type Room, type Message, type RoomState, type ProjectSummary, type ProvidersState } from "@/lib/client";
+import { api, sendMessage, decideAction, AuthError, type Agent, type Room, type Message, type RoomState, type ProjectSummary, type ProvidersState, type EnvironmentInfo, type Action } from "@/lib/client";
 import { Sidebar, SidebarRail, type SidebarProps } from "@/components/Sidebar";
 import { ProjectDialog } from "@/components/ProjectDialog";
 import { ProvidersDialog } from "@/components/ProvidersDialog";
+import { EnvironmentsDialog } from "@/components/EnvironmentsDialog";
 import { Composer, type ComposerHandle, type Target } from "@/components/Composer";
 import { InsightsPanel } from "@/components/InsightsPanel";
 import { FlockDialog } from "@/components/FlockDialog";
 import { CommandMenu } from "@/components/CommandMenu";
-import { HumanMessage, AgentMessage, LiveMessage, RouteLine, Welcome, TranscriptSkeleton, type Live } from "@/components/Messages";
+import { HumanMessage, AgentMessage, LiveMessage, RouteLine, Welcome, TranscriptSkeleton, ActionCard, type Live } from "@/components/Messages";
 import { AgentAvatar } from "@/components/brand";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -87,6 +88,8 @@ export default function Home() {
   const [providersOpen, setProvidersOpen] = useState(false);
   const [projectDialog, setProjectDialog] = useState<{ open: boolean; project: ProjectSummary | null }>({ open: false, project: null });
   const [pendingProject, setPendingProject] = useState<string | null>(null);
+  const [envs, setEnvs] = useState<EnvironmentInfo[] | null>(null);
+  const [envOpen, setEnvOpen] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [insights, setInsights] = useState(false);
   const [flock, setFlock] = useState(false);
@@ -115,16 +118,18 @@ export default function Home() {
 
   const loadLists = useCallback(async () => {
     try {
-      const [r, a, p, pv] = await Promise.all([
+      const [r, a, p, pv, ev] = await Promise.all([
         api<Room[]>("/api/rooms"),
         api<Agent[]>("/api/agents"),
         api<ProjectSummary[]>("/api/projects"),
         api<ProvidersState>("/api/providers"),
+        api<EnvironmentInfo[]>("/api/environments"),
       ]);
       setRooms(r);
       setAgents(a);
       setProjects(p);
       setProviders(pv);
+      setEnvs(ev);
     } catch (e) {
       fail(e);
     } finally {
@@ -134,6 +139,14 @@ export default function Home() {
 
   const loadProjects = useCallback(async () => {
     try { setProjects(await api<ProjectSummary[]>("/api/projects")); } catch (e) { fail(e); }
+  }, [fail]);
+
+  const loadEnvironments = useCallback(async () => {
+    try {
+      const [ev, pv] = await Promise.all([api<EnvironmentInfo[]>("/api/environments"), api<ProvidersState>("/api/providers")]);
+      setEnvs(ev);
+      setProviders(pv);
+    } catch (e) { fail(e); }
   }, [fail]);
 
   const loadProviders = useCallback(async () => {
@@ -203,6 +216,82 @@ export default function Home() {
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const members = useMemo(() => state?.agents ?? (roomId ? [] : agents), [state?.agents, roomId, agents]);
   const memberIds = useMemo(() => new Set(members.map((a) => a.id)), [members]);
+  const machines = useMemo(() => (envs ?? []).filter((e) => e.kind === "machine"), [envs]);
+
+  /** Messages and machine actions in time order. Action results live on their card, not as messages. */
+  const transcript = useMemo(() => {
+    if (!state) return [];
+    const items: ({ type: "message"; at: number; message: Message } | { type: "action"; at: number; action: Action })[] = [
+      ...state.messages.filter((m) => !m.authorId?.startsWith("action:")).map((m) => ({ type: "message" as const, at: new Date(m.createdAt).getTime(), message: m })),
+      ...state.actions.map((a) => ({ type: "action" as const, at: new Date(a.createdAt).getTime(), action: a })),
+    ];
+    return items.sort((x, y) => x.at - y.at);
+  }, [state]);
+
+  /** Applies a stream of room events (a reply round, or an approved action and the agent's follow-up). */
+  async function consume(events: AsyncGenerator<Record<string, unknown> & { type: string }>) {
+    for await (const raw of events) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ev = raw as any;
+      switch (ev.type) {
+        case "message":
+          setState((s) => (s ? { ...s, messages: [...s.messages, ev.message as Message] } : s));
+          break;
+        case "route":
+          setRoute((ev.speakers as string[]).map((h) => agents.find((a) => a.handle === h)?.name ?? h));
+          break;
+        case "start":
+          setLive((l) => [...l, { tempId: ev.tempId, agent: ev.agent, text: "", tools: [] }]);
+          break;
+        case "delta":
+          setLive((l) => l.map((x) => (x.tempId === ev.tempId ? { ...x, text: x.text + ev.text } : x)));
+          break;
+        case "tool":
+          setLive((l) => l.map((x) => (x.tempId === ev.tempId ? { ...x, tools: [...x.tools, `${ev.name}: ${ev.detail}`] } : x)));
+          break;
+        case "action": {
+          const a = ev.action as Action;
+          setState((s) => (s ? { ...s, actions: s.actions.some((x) => x.id === a.id) ? s.actions.map((x) => (x.id === a.id ? a : x)) : [...s.actions, a] } : s));
+          break;
+        }
+        case "end":
+          setLive((l) => l.filter((x) => x.tempId !== ev.tempId));
+          setState((s) => (s ? { ...s, messages: [...s.messages, ev.message as Message] } : s));
+          break;
+        case "error":
+          if (ev.tempId) setLive((l) => l.map((x) => (x.tempId === ev.tempId ? { ...x, error: ev.error } : x)));
+          else toast.error(ev.error);
+          break;
+      }
+    }
+  }
+
+  async function decide(actionId: string, decision: "approve" | "deny") {
+    if (busy || !roomId) return;
+    setBusy(true);
+    const ac = new AbortController();
+    abortRef.current = ac;
+    try {
+      await consume(decideAction(actionId, decision, ac.signal));
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") fail(e);
+    } finally {
+      setBusy(false);
+      abortRef.current = null;
+      setLive((l) => l.filter((x) => x.error));
+      loadRoom(roomId);
+    }
+  }
+
+  async function setRoomMachine(environmentId: string | null) {
+    if (!state) return;
+    try {
+      const room = await api<Room>("/api/rooms", { method: "PATCH", body: { id: state.room.id, environmentId } });
+      setState((s) => (s ? { ...s, room } : s));
+      setRooms((list) => list.map((r) => (r.id === room.id ? room : r)));
+      toast.success(environmentId ? `Agents in this chat now work on ${envs?.find((e) => e.id === environmentId)?.name}` : "Machine detached from this chat");
+    } catch (e) { fail(e); }
+  }
 
   async function send(text: string, tgt: Target) {
     if (busy) return;
@@ -222,35 +311,9 @@ export default function Home() {
         id = room.id;
         setRooms((r) => [room, ...r]);
         setRoomId(room.id);
-        setState({ room, messages: [], agents, memories: [], activity: [], spend: {} });
+        setState({ room, messages: [], agents, memories: [], activity: [], spend: {}, actions: [] });
       }
-      for await (const ev of sendMessage({ roomId: id, content, authorName: "You" }, ac.signal)) {
-        switch (ev.type) {
-          case "message":
-            setState((s) => (s ? { ...s, messages: [...s.messages, ev.message as Message] } : s));
-            break;
-          case "route":
-            setRoute((ev.speakers as string[]).map((h) => agents.find((a) => a.handle === h)?.name ?? h));
-            break;
-          case "start":
-            setLive((l) => [...l, { tempId: ev.tempId, agent: ev.agent, text: "", tools: [] }]);
-            break;
-          case "delta":
-            setLive((l) => l.map((x) => (x.tempId === ev.tempId ? { ...x, text: x.text + ev.text } : x)));
-            break;
-          case "tool":
-            setLive((l) => l.map((x) => (x.tempId === ev.tempId ? { ...x, tools: [...x.tools, `${ev.name}: ${ev.detail}`] } : x)));
-            break;
-          case "end":
-            setLive((l) => l.filter((x) => x.tempId !== ev.tempId));
-            setState((s) => (s ? { ...s, messages: [...s.messages, ev.message as Message] } : s));
-            break;
-          case "error":
-            if (ev.tempId) setLive((l) => l.map((x) => (x.tempId === ev.tempId ? { ...x, error: ev.error } : x)));
-            else toast.error(ev.error);
-            break;
-        }
-      }
+      await consume(sendMessage({ roomId: id, content, authorName: "You" }, ac.signal));
     } catch (e) {
       if ((e as Error).name !== "AbortError") fail(e);
     } finally {
@@ -298,6 +361,8 @@ export default function Home() {
     onAgents: () => { setMobileNav(false); setFlock(true); },
     onSearch: () => { setMobileNav(false); setCmdk(true); },
     onProviders: () => { setMobileNav(false); setProvidersOpen(true); },
+    onEnvironments: () => { setMobileNav(false); setEnvOpen(true); },
+    machineCount: machines.length,
     onNewProject: () => { setMobileNav(false); setProjectDialog({ open: true, project: null }); },
     onEditProject: (p) => { setMobileNav(false); setProjectDialog({ open: true, project: p }); },
   };
@@ -409,6 +474,20 @@ export default function Home() {
             {currentProject && state && <span className="text-faint" aria-hidden>/</span>}
             {state && <h2 className={cn("truncate text-sm text-muted-foreground", !currentProject && "ml-2")}>{state.room.title}</h2>}
             <div className="ml-auto flex items-center gap-1">
+              {state && machines.length > 0 && (
+                <label className="flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground transition-colors focus-within:ring-2 focus-within:ring-ring/50 hover:bg-secondary hover:text-foreground">
+                  <Server className="size-3.5 shrink-0" />
+                  <span className="sr-only">Machine for this chat</span>
+                  <select
+                    value={state.room.environmentId ?? ""}
+                    onChange={(e) => setRoomMachine(e.target.value || null)}
+                    className="max-w-32 cursor-pointer appearance-none truncate bg-transparent outline-none sm:max-w-44 [&>option]:bg-popover"
+                  >
+                    <option value="">No machine</option>
+                    {machines.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select>
+                </label>
+              )}
               <button onClick={() => setFlock(true)} className="flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-secondary" aria-label={`${members.length} agents in this chat. Manage agents`}>
                 <span className="flex -space-x-1.5">
                   {members.slice(0, 4).map((a) => <AgentAvatar key={a.id} name={a.name} color={a.color} size={22} className="ring-2 ring-panel" />)}
@@ -426,11 +505,27 @@ export default function Home() {
               <Welcome agents={members} project={currentProject?.name} onPick={(p) => { setDraft(p); setTimeout(() => composer.current?.focus(), 0); }} />
             ) : (
               <div className="mx-auto max-w-3xl space-y-8 pt-6 pb-10">
-                {state!.messages.map((m) =>
-                  m.authorType === "human"
+                {transcript.map((item) => {
+                  if (item.type === "action") {
+                    const a = item.action;
+                    const ag = a.agentId ? agentById.get(a.agentId) : undefined;
+                    return (
+                      <ActionCard
+                        key={a.id}
+                        action={a}
+                        envName={envs?.find((e) => e.id === a.environmentId)?.name ?? "machine"}
+                        agentName={ag?.name}
+                        agentColor={ag?.color}
+                        disabled={busy}
+                        onDecide={(d) => decide(a.id, d)}
+                      />
+                    );
+                  }
+                  const m = item.message;
+                  return m.authorType === "human"
                     ? <HumanMessage key={m.id} m={m} />
-                    : <AgentMessage key={m.id} m={m} agent={m.authorId ? agentById.get(m.authorId) : undefined} />,
-                )}
+                    : <AgentMessage key={m.id} m={m} agent={m.authorId ? agentById.get(m.authorId) : undefined} />;
+                })}
                 {route && busy && <RouteLine names={route} />}
                 {live.map((l) => <LiveMessage key={l.tempId} l={l} />)}
                 <div ref={endRef} />
@@ -502,6 +597,7 @@ export default function Home() {
         onAsk={(h) => { setTarget(h); setTimeout(() => composer.current?.focus(), 0); }}
         onAgents={() => setFlock(true)}
         onProviders={() => setProvidersOpen(true)}
+        onEnvironments={() => setEnvOpen(true)}
         onNewProject={() => setProjectDialog({ open: true, project: null })}
         onToggleSidebar={toggleSidebar}
         onToggleInsights={() => setInsights((v) => !v)}
@@ -515,7 +611,10 @@ export default function Home() {
         onChanged={loadProviders}
       />
 
+      <EnvironmentsDialog open={envOpen} onOpenChange={setEnvOpen} envs={envs} onChanged={loadEnvironments} />
+
       <ProjectDialog
+        machines={machines}
         open={projectDialog.open}
         onOpenChange={(o) => setProjectDialog((d) => ({ ...d, open: o }))}
         project={projectDialog.project}

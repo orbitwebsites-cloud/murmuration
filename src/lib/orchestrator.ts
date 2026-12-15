@@ -4,9 +4,10 @@ import { z } from "zod";
 import { nanoid } from "nanoid";
 import { and, asc, desc, eq, isNull, or } from "drizzle-orm";
 import { db, schema } from "./db";
-import type { Agent, Message } from "./schema";
+import type { Action, Agent, Message } from "./schema";
 import { getModel, resolveSpec, priceFor, costOf } from "./models";
-import { agentTools } from "./tools";
+import { agentTools, type MachineContext } from "./tools";
+import { environmentForRoom, platformHint } from "./environments";
 
 export type RoomEvent =
   | { type: "message"; message: Message }
@@ -15,6 +16,7 @@ export type RoomEvent =
   | { type: "delta"; tempId: string; text: string }
   | { type: "tool"; tempId: string; name: string; detail: string }
   | { type: "end"; tempId: string; message: Message }
+  | { type: "action"; action: Action }
   | { type: "error"; tempId?: string; error: string }
   | { type: "done" };
 
@@ -93,6 +95,29 @@ function projectBlock(project: ProjectContext): string {
   return parts.filter(Boolean).join("\n\n");
 }
 
+/** Everything an agent turn needs that is the same for the whole room. */
+type RoomCtx = { roomId: string; agents: Agent[]; project: ProjectContext | null; machine: MachineContext | null };
+
+async function loadMachine(roomId: string): Promise<MachineContext | null> {
+  const env = await environmentForRoom(roomId);
+  if (!env) return null;
+  return { ...env, platformHint: await platformHint(env) };
+}
+
+function machineBlock(m: MachineContext): string {
+  const policy =
+    m.policy === "auto"
+      ? "Commands and writes run right away."
+      : m.policy === "allowlist"
+        ? "Allowed commands run right away; anything else waits for the user to approve it."
+        : "Every command and file write waits for the user to approve it.";
+  return [
+    `This chat is attached to the machine "${m.name}"${m.platformHint ? ` (${m.platformHint})` : ""}.`,
+    "You can work on it with machine_list, machine_read, machine_run and machine_write. Look before you change things, and keep commands small and safe.",
+    policy,
+  ].join(" ");
+}
+
 /**
  * Floor manager. Explicit @mentions win (@all = everyone). Otherwise a cheap router model picks
  * who should speak, in order. It may pick nobody when the message isn't for the agents
@@ -135,7 +160,7 @@ async function pickSpeakers(agents: Agent[], history: Message[], text: string, h
   }
 }
 
-function buildPrompt(agent: Agent, roster: Agent[], history: Message[], memory: string[], project: ProjectContext | null) {
+function buildPrompt(agent: Agent, roster: Agent[], history: Message[], memory: string[], project: ProjectContext | null, machine: MachineContext | null) {
   const others = roster.filter((a) => a.id !== agent.id);
   const instructions = [
     agent.persona,
@@ -144,6 +169,7 @@ function buildPrompt(agent: Agent, roster: Agent[], history: Message[], memory: 
     "Rules: reply as yourself only, never write lines for other participants, do not prefix your reply with your name. Read what the other agents said first and do not repeat them: add, correct, or challenge. Keep it tight. To hand a question to another agent, @mention them.",
     "Use the remember tool when a decision, preference, or durable fact comes up. Use recall to check memory before asking the user something they may have told you.",
     project ? projectBlock(project) : "",
+    machine ? machineBlock(machine) : "",
     memory.length ? `Shared memory (facts this group has saved):\n${memory.map((m) => `- ${m}`).join("\n")}` : "",
   ]
     .filter(Boolean)
@@ -177,8 +203,8 @@ export async function runRoomTurn(opts: {
   const agents = await roomAgents(roomId);
   if (agents.length === 0) return emit({ type: "done" });
 
-  const project = await projectFor(roomId);
-  let history = await recentMessages(roomId);
+  const [project, machine] = await Promise.all([projectFor(roomId), loadMachine(roomId)]);
+  const history = await recentMessages(roomId);
   const route = await pickSpeakers(agents, history, opts.content, opts.humansInRoom ?? 1);
   emit({ type: "route", ...route });
   await db.insert(schema.activity).values({
@@ -186,14 +212,39 @@ export async function runRoomTurn(opts: {
     detail: `${route.speakers.map((s) => "@" + s).join(", ") || "nobody"}: ${route.reason}`.slice(0, 500),
   });
 
-  const queue = [...route.speakers];
+  await runQueue({ roomId, agents, project, machine }, route.speakers, history, emit, opts.signal);
+  emit({ type: "done" });
+}
+
+/**
+ * After the user decides on an action, the agent that asked picks up again with the result in
+ * its history, unless it still has other actions waiting.
+ */
+export async function continueAfterAction(roomId: string, agentId: string | null, emit: (e: RoomEvent) => void, signal?: AbortSignal) {
+  const agents = await roomAgents(roomId);
+  const agent = agents.find((a) => a.id === agentId);
+  if (!agent) return emit({ type: "done" });
+  const waiting = await db
+    .select({ id: schema.actions.id })
+    .from(schema.actions)
+    .where(and(eq(schema.actions.roomId, roomId), eq(schema.actions.agentId, agent.id), eq(schema.actions.status, "pending")));
+  if (waiting.length) return emit({ type: "done" });
+  const [project, machine] = await Promise.all([projectFor(roomId), loadMachine(roomId)]);
+  await runQueue({ roomId, agents, project, machine }, [agent.handle], await recentMessages(roomId), emit, signal);
+  emit({ type: "done" });
+}
+
+async function runQueue(ctx: RoomCtx, speakers: string[], startHistory: Message[], emit: (e: RoomEvent) => void, signal?: AbortSignal) {
+  const { agents } = ctx;
+  let history = startHistory;
+  const queue = [...speakers];
   const spoken: string[] = [];
-  while (queue.length && spoken.length < MAX_TURNS && !opts.signal?.aborted) {
+  while (queue.length && spoken.length < MAX_TURNS && !signal?.aborted) {
     const handle = queue.shift()!;
     const agent = agents.find((a) => a.handle === handle);
     if (!agent) continue;
-    const memory = await sharedMemory(roomId);
-    const msg = await runAgent(agent, agents, history, memory, project, roomId, emit, opts.signal);
+    const memory = await sharedMemory(ctx.roomId);
+    const msg = await runAgent(agent, ctx, history, memory, emit, signal);
     spoken.push(handle);
     if (!msg) continue;
     history = [...history, msg].slice(-HISTORY);
@@ -204,24 +255,28 @@ export async function runRoomTurn(opts: {
       }
     }
   }
-  emit({ type: "done" });
 }
 
 async function runAgent(
-  agent: Agent, roster: Agent[], history: Message[], memory: string[], project: ProjectContext | null, roomId: string,
+  agent: Agent, ctx: RoomCtx, history: Message[], memory: string[],
   emit: (e: RoomEvent) => void, signal?: AbortSignal,
 ): Promise<Message | null> {
+  const { roomId, project, machine } = ctx;
   const tempId = nanoid(8);
   emit({ type: "start", tempId, agent: { id: agent.id, name: agent.name, handle: agent.handle, color: agent.color } });
-  const { instructions, messages } = buildPrompt(agent, roster, history, memory, project);
+  const { instructions, messages } = buildPrompt(agent, ctx.agents, history, memory, project, machine);
   let text = "";
   try {
     const result = streamText({
       model: await getModel(agent.model),
       instructions,
       messages,
-      tools: agentTools({ roomId, agentId: agent.id, project, onTool: (name, detail) => emit({ type: "tool", tempId, name, detail }) }),
-      stopWhen: isStepCount(4),
+      tools: agentTools({
+        roomId, agentId: agent.id, project, machine,
+        onTool: (name, detail) => emit({ type: "tool", tempId, name, detail }),
+        onAction: (action) => emit({ type: "action", action }),
+      }),
+      stopWhen: isStepCount(machine ? 10 : 4),
       abortSignal: signal,
     });
     for await (const delta of result.textStream) {

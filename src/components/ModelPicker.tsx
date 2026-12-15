@@ -36,6 +36,7 @@ export function ModelPicker(props: {
   const { provider, model } = isDefault ? { provider: "default", model: "" } : splitSpec(props.value);
   const status = props.statuses.find((s) => s.id === provider);
   const def = providerById(provider);
+  const nameOf = (id: string) => props.statuses.find((s) => s.id === id)?.name ?? providerById(id)?.name ?? id;
   const [list, setList] = useState<{ provider: string; models: string[]; error?: string } | null>(null);
 
   useEffect(() => {
@@ -49,7 +50,8 @@ export function ModelPicker(props: {
   }, [provider, status?.connected]);
 
   const shown = list?.provider === provider ? list : null;
-  const connected = props.statuses.filter((s) => s.connected).map((s) => s.id);
+  const servers = props.statuses.filter((s) => s.env).map((s) => s.id);
+  const connected = props.statuses.filter((s) => s.connected && !s.env).map((s) => s.id);
   const others = PROVIDERS.filter((p) => !connected.includes(p.id));
 
   return (
@@ -66,8 +68,13 @@ export function ModelPicker(props: {
       >
         {props.allowDefault && <option value="default">Default model</option>}
         <option value="mock">Demo (offline, no key)</option>
+        {servers.length > 0 && (
+          <optgroup label="Your model servers">
+            {servers.map((id) => <option key={id} value={id}>{nameOf(id)}</option>)}
+          </optgroup>
+        )}
         <optgroup label="Connected">
-          {connected.map((id) => <option key={id} value={id}>{providerById(id)?.name}</option>)}
+          {connected.map((id) => <option key={id} value={id}>{nameOf(id)}</option>)}
         </optgroup>
         <optgroup label="Not connected yet">
           {others.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -80,7 +87,7 @@ export function ModelPicker(props: {
             aria-label="Model id"
             className="font-mono"
             list={`${uid}-models`}
-            placeholder={def?.example ?? "model id"}
+            placeholder={def?.example ?? (status?.env ? "llama3.2" : "model id")}
             value={model}
             onChange={(e) => props.onChange(`${provider}:${e.target.value.trim()}`)}
           />
@@ -89,7 +96,7 @@ export function ModelPicker(props: {
           </datalist>
           <p className={cn("text-xs", shown?.error ? "text-destructive" : "text-faint")}>
             {!status?.connected
-              ? `${def?.name} is not connected. Add its key in Providers.`
+              ? `${nameOf(provider)} is not connected. Add its key in Providers.`
               : shown?.error
                 ? `Could not list models (${shown.error}). You can still type an id.`
                 : shown

@@ -70,6 +70,18 @@ const DDL = [
     id text PRIMARY KEY, api_key_enc text, key_hint text, base_url text,
     updated_at timestamp NOT NULL DEFAULT now())`,
   `CREATE TABLE IF NOT EXISTS app_settings (key text PRIMARY KEY, value text NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS environments (
+    id text PRIMARY KEY, name text NOT NULL, kind text NOT NULL, url text NOT NULL,
+    token_enc text, token_hint text, policy text NOT NULL DEFAULT 'approve', allowlist text NOT NULL DEFAULT '',
+    created_at timestamp NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS actions (
+    id text PRIMARY KEY, room_id text NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    agent_id text, environment_id text NOT NULL, kind text NOT NULL, input text NOT NULL,
+    status text NOT NULL DEFAULT 'pending', output text,
+    created_at timestamp NOT NULL DEFAULT now(), decided_at timestamp)`,
+  `CREATE INDEX IF NOT EXISTS actions_room_idx ON actions(room_id, created_at)`,
+  `ALTER TABLE rooms ADD COLUMN IF NOT EXISTS environment_id text`,
+  `ALTER TABLE projects ADD COLUMN IF NOT EXISTS environment_id text`,
 ];
 
 /** Creates tables and seeds default agents once per process. Call at the top of every route. */
