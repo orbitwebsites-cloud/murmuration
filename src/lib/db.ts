@@ -23,7 +23,7 @@ function makeDb() {
 }
 
 type Db = ReturnType<typeof makeDb>;
-const g = globalThis as unknown as { __rtDb?: Db; __rtReady?: Promise<void> };
+const g = globalThis as unknown as { __rtDb?: Db; __rtReady?: Promise<void>; __rtReadyFor?: number };
 
 /** Opened on first use, not at import, so `next build` workers never touch the database. */
 export const db: Db = new Proxy({} as Db, {
@@ -82,11 +82,16 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS actions_room_idx ON actions(room_id, created_at)`,
   `ALTER TABLE rooms ADD COLUMN IF NOT EXISTS environment_id text`,
   `ALTER TABLE projects ADD COLUMN IF NOT EXISTS environment_id text`,
+  `ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachments text NOT NULL DEFAULT '[]'`,
 ];
 
-/** Creates tables and seeds default agents once per process. Call at the top of every route. */
+/**
+ * Creates tables and seeds default agents once per process. Call at the top of every route.
+ * Keyed by the number of DDL statements so a dev server picks up a newly added migration after hot reload.
+ */
 export function ready(): Promise<void> {
-  if (!g.__rtReady) {
+  if (!g.__rtReady || g.__rtReadyFor !== DDL.length) {
+    g.__rtReadyFor = DDL.length;
     g.__rtReady = (async () => {
       for (const stmt of DDL) await db.execute(sql.raw(stmt));
       const existing = await db.select({ id: schema.agents.id }).from(schema.agents).limit(1);

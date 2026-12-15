@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import { motion } from "motion/react";
-import { Check, ChevronRight, Copy, FilePen, Loader2, TerminalSquare, Wrench, X } from "lucide-react";
+import { Check, ChevronRight, Copy, FilePen, Loader2, Pencil, RotateCcw, TerminalSquare, Wrench, X } from "lucide-react";
 import { usd, type Agent, type Message } from "@/lib/client";
+import { parseAttachments } from "@/lib/attachments";
+import { AttachmentChips } from "./Composer";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "./Markdown";
 import { AgentAvatar } from "./brand";
@@ -37,15 +39,78 @@ function CopyButton({ text }: { text: string }) {
 
 const shortModel = (m: string) => (m === "default" ? null : (m.replace(/^[^:]+:/, "").split("/").pop() ?? m));
 
-export function HumanMessage({ m }: { m: Message }) {
+export function HumanMessage({ m, disabled, highlight, onEdit, onRetry }: {
+  m: Message;
+  disabled?: boolean;
+  highlight?: boolean;
+  onEdit?: (text: string) => void;
+  onRetry?: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(m.content);
+  const atts = parseAttachments(m.attachments);
+  const images = atts.filter((a) => a.data);
+  const files = atts.filter((a) => a.text);
+
+  const save = () => {
+    const t = text.trim();
+    if (!t && !atts.length) return;
+    setEditing(false);
+    if (t !== m.content) onEdit?.(t);
+  };
+
   return (
-    <motion.div {...enter} className="group flex flex-col items-end">
-      <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-secondary px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words">
-        {m.content}
-      </div>
-      <div className="mt-1 flex h-7 items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-        <CopyButton text={m.content} />
-      </div>
+    <motion.div {...enter} id={`msg-${m.id}`} className={cn("group flex scroll-mt-24 flex-col items-end gap-2 rounded-xl transition-colors", highlight && "bg-secondary/40")}>
+      {images.length > 0 && (
+        <div className="flex max-w-[85%] flex-wrap justify-end gap-2">
+          {images.map((a, i) => (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img key={i} src={a.data} alt={a.name} className="max-h-60 max-w-full rounded-xl border object-contain" />
+          ))}
+        </div>
+      )}
+      {files.length > 0 && <AttachmentChips items={files} />}
+      {editing ? (
+        <div className="w-full max-w-[85%] rounded-2xl border bg-card p-2">
+          <textarea
+            autoFocus
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") { setEditing(false); setText(m.content); }
+              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); }
+            }}
+            aria-label="Edit message"
+            className="block field-sizing-content max-h-60 min-h-12 w-full resize-none bg-transparent px-2 py-1 text-[15px] leading-relaxed outline-none"
+          />
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <span className="mr-auto px-2 text-xs text-faint">Replies after this message are replaced.</span>
+            <Button size="sm" variant="ghost" onClick={() => { setEditing(false); setText(m.content); }}>Cancel</Button>
+            <Button size="sm" onClick={save} disabled={!text.trim() && !atts.length}>Send</Button>
+          </div>
+        </div>
+      ) : (
+        m.content && (
+          <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-secondary px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words">
+            {m.content}
+          </div>
+        )
+      )}
+      {!editing && (
+        <div className="-mt-1 flex h-7 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100">
+          {onRetry && (
+            <Button variant="ghost" size="xs" className="text-faint hover:text-foreground" onClick={onRetry} disabled={disabled} aria-label="Ask again: replace the replies to this message">
+              <RotateCcw /> Retry
+            </Button>
+          )}
+          {onEdit && (
+            <Button variant="ghost" size="xs" className="text-faint hover:text-foreground" onClick={() => { setText(m.content); setEditing(true); }} disabled={disabled} aria-label="Edit message">
+              <Pencil /> Edit
+            </Button>
+          )}
+          {m.content && <CopyButton text={m.content} />}
+        </div>
+      )}
     </motion.div>
   );
 }
@@ -62,16 +127,16 @@ function AgentHeader({ name, handle, model, color }: { name: string; handle?: st
   );
 }
 
-export function AgentMessage({ m, agent }: { m: Message; agent?: Agent }) {
+export function AgentMessage({ m, agent, highlight }: { m: Message; agent?: Agent; highlight?: boolean }) {
   const color = agent?.color ?? "#525252";
   return (
-    <motion.article {...enter} className="group" aria-label={`${m.authorName} said`}>
+    <motion.article {...enter} id={`msg-${m.id}`} className={cn("group scroll-mt-24 rounded-xl transition-colors", highlight && "bg-secondary/40")} aria-label={`${m.authorName} said`}>
       <AgentHeader name={m.authorName} handle={agent?.handle} model={agent?.model} color={color} />
       {/* The agent's color runs down the left edge: in a multi-agent thread it shows who is talking at a glance. */}
       <div className="mt-2 border-l-2 pl-4" style={{ borderColor: `${color}66` }}>
         <Markdown text={m.content} />
       </div>
-      <div className="mt-1 flex h-7 items-center gap-2 pl-4 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+      <div className="mt-1 flex h-7 items-center gap-2 pl-4 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100">
         <CopyButton text={m.content} />
         {(m.tokensIn + m.tokensOut > 0 || m.costUsd > 0) && (
           <span className="text-xs text-faint">

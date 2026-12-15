@@ -105,6 +105,8 @@ export const messages = pgTable("messages", {
   tokensIn: integer("tokens_in").notNull().default(0),
   tokensOut: integer("tokens_out").notNull().default(0),
   costUsd: doublePrecision("cost_usd").notNull().default(0),
+  /** JSON array of Attachment (lib/attachments.ts): images as data URLs, text files as text. */
+  attachments: text("attachments").notNull().default("[]"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 

@@ -62,7 +62,12 @@ function mockModel(): LanguageModel {
       const sys = prompt.find((m) => m.role === "system");
       const sysText = typeof sys?.content === "string" ? sys.content : "";
       const who = /You are ([A-Za-z]+)/.exec(sysText)?.[1] ?? "Agent";
-      const text = `**${who}** here, running in *mock mode*, so this reply is a placeholder.\n\nTo get real answers:\n\n1. Open **Providers** in the sidebar and add a key (OpenRouter is one key for every model)\n2. Pick a **default model** there, or give each agent its own model\n\nOr put keys in \`.env.local\`:\n\n\`\`\`bash\nOPENROUTER_API_KEY=sk-or-...\nDEFAULT_MODEL=openrouter:<model id>\n\`\`\``;
+      const last = [...prompt].reverse().find((m) => m.role === "user");
+      const parts = last && Array.isArray(last.content) ? last.content : [];
+      const images = parts.filter((p) => p.type === "file").length;
+      const textFiles = parts.filter((p) => p.type === "text" && p.text.includes("--- attached file:")).length ? " plus attached text" : "";
+      const seen = images || textFiles ? `I received ${images} image${images === 1 ? "" : "s"}${textFiles}, but mock mode can't read them.\n\n` : "";
+      const text = `**${who}** here, running in *mock mode*, so this reply is a placeholder.\n\n${seen}To get real answers:\n\n1. Open **Providers** in the sidebar and add a key (OpenRouter is one key for every model)\n2. Pick a **default model** there, or give each agent its own model\n\nOr put keys in \`.env.local\`:\n\n\`\`\`bash\nOPENROUTER_API_KEY=sk-or-...\nDEFAULT_MODEL=openrouter:<model id>\n\`\`\``;
       const words = text.split(/(?<= )/);
       return {
         stream: simulateReadableStream({

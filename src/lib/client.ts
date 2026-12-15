@@ -83,7 +83,13 @@ export async function api<T>(path: string, init?: { method?: string; body?: unkn
 }
 
 /** POST a message and yield the room's NDJSON events as they arrive. */
-export function sendMessage(body: { roomId: string; content: string; authorName: string }, signal?: AbortSignal) {
+export type { Attachment } from "./attachments";
+export type SearchHit = { id: string; roomId: string; roomTitle: string; authorName: string; snippet: string; createdAt: string };
+
+export function sendMessage(
+  body: { roomId: string; content: string; authorName: string; attachments?: import("./attachments").Attachment[]; replaceFrom?: string },
+  signal?: AbortSignal,
+) {
   return roomEvents("/api/rooms/send", body, signal);
 }
 

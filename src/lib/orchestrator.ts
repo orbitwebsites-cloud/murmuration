@@ -2,12 +2,16 @@ import "server-only";
 import { generateText, streamText, Output, isStepCount, type ModelMessage } from "ai";
 import { z } from "zod";
 import { nanoid } from "nanoid";
-import { and, asc, desc, eq, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNull, or } from "drizzle-orm";
 import { db, schema } from "./db";
 import type { Action, Agent, Message } from "./schema";
 import { getModel, resolveSpec, priceFor, costOf } from "./models";
 import { agentTools, type MachineContext } from "./tools";
 import { environmentForRoom, platformHint } from "./environments";
+import { parseAttachments, type Attachment } from "./attachments";
+
+/** Images older than this many messages back are described by name only, to keep prompts small. */
+const IMAGE_WINDOW = 8;
 
 export type RoomEvent =
   | { type: "message"; message: Message }
@@ -33,6 +37,17 @@ export async function roomAgents(roomId: string): Promise<Agent[]> {
     .innerJoin(schema.agents, eq(schema.roomAgents.agentId, schema.agents.id))
     .where(eq(schema.roomAgents.roomId, roomId));
   return rows.map((r) => r.a);
+}
+
+/** Deletes a human message and everything posted after it in the room (messages and machine actions). */
+async function truncateFrom(roomId: string, messageId: string) {
+  const [from] = await db
+    .select({ createdAt: schema.messages.createdAt, authorType: schema.messages.authorType })
+    .from(schema.messages)
+    .where(and(eq(schema.messages.roomId, roomId), eq(schema.messages.id, messageId)));
+  if (!from || from.authorType !== "human") throw new Error("That message can't be edited");
+  await db.delete(schema.messages).where(and(eq(schema.messages.roomId, roomId), gte(schema.messages.createdAt, from.createdAt)));
+  await db.delete(schema.actions).where(and(eq(schema.actions.roomId, roomId), gte(schema.actions.createdAt, from.createdAt)));
 }
 
 async function recentMessages(roomId: string): Promise<Message[]> {
@@ -176,11 +191,27 @@ function buildPrompt(agent: Agent, roster: Agent[], history: Message[], memory: 
     .join("\n\n");
 
   // Own past turns are "assistant"; everyone else is a labelled "user" turn.
-  const messages: ModelMessage[] = history.map((m) =>
-    m.authorType === "agent" && m.authorId === agent.id
-      ? { role: "assistant", content: m.content }
-      : { role: "user", content: `[${m.authorName}${m.authorType === "agent" ? " (agent)" : ""}]: ${m.content}` },
-  );
+  const messages: ModelMessage[] = history.map((m, i) => {
+    if (m.authorType === "agent" && m.authorId === agent.id) return { role: "assistant", content: m.content };
+    const label = `[${m.authorName}${m.authorType === "agent" ? " (agent)" : ""}]: ${m.content}`;
+    const atts = parseAttachments(m.attachments);
+    if (!atts.length) return { role: "user", content: label };
+    const recent = i >= history.length - IMAGE_WINDOW;
+    const files = atts.filter((a) => a.text).map((a) => `\n\n--- attached file: ${a.name} ---\n${a.text}`).join("");
+    const older = atts.filter((a) => a.data && !recent).map((a) => `\n[image ${a.name}, shared earlier]`).join("");
+    return {
+      role: "user",
+      content: [
+        { type: "text", text: label + files + older },
+        ...atts.filter((a) => a.data && recent).map((a) => ({
+          type: "file" as const,
+          mediaType: a.type || "image",
+          filename: a.name,
+          data: { type: "data" as const, data: a.data!.slice(a.data!.indexOf(",") + 1) },
+        })),
+      ],
+    };
+  });
   return { instructions, messages };
 }
 
@@ -189,14 +220,21 @@ export async function runRoomTurn(opts: {
   roomId: string;
   authorName: string;
   content: string;
+  attachments?: Attachment[];
+  /** Edit or retry: this message and everything after it are removed before the new one is posted. */
+  replaceFrom?: string;
   humansInRoom?: number;
   emit: (e: RoomEvent) => void;
   signal?: AbortSignal;
 }) {
   const { roomId, emit } = opts;
+  if (opts.replaceFrom) await truncateFrom(roomId, opts.replaceFrom);
   const [human] = await db
     .insert(schema.messages)
-    .values({ id: nanoid(12), roomId, authorType: "human", authorName: opts.authorName, content: opts.content })
+    .values({
+      id: nanoid(12), roomId, authorType: "human", authorName: opts.authorName, content: opts.content,
+      attachments: JSON.stringify(opts.attachments ?? []),
+    })
     .returning();
   emit({ type: "message", message: human });
 

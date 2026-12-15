@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { AnimatePresence, motion } from "motion/react";
 import { PanelLeftOpen, SquarePen, PanelRight, Lock, Folder, Server } from "lucide-react";
 import { toast } from "sonner";
-import { api, sendMessage, decideAction, AuthError, type Agent, type Room, type Message, type RoomState, type ProjectSummary, type ProvidersState, type EnvironmentInfo, type Action } from "@/lib/client";
+import { api, sendMessage, decideAction, AuthError, type Agent, type Room, type Message, type RoomState, type ProjectSummary, type ProvidersState, type EnvironmentInfo, type Action, type Attachment } from "@/lib/client";
+import { parseAttachments } from "@/lib/attachments";
 import { Sidebar, SidebarRail, type SidebarProps } from "@/components/Sidebar";
 import { ProjectDialog } from "@/components/ProjectDialog";
 import { ProvidersDialog } from "@/components/ProvidersDialog";
@@ -90,6 +91,7 @@ export default function Home() {
   const [pendingProject, setPendingProject] = useState<string | null>(null);
   const [envs, setEnvs] = useState<EnvironmentInfo[] | null>(null);
   const [envOpen, setEnvOpen] = useState(false);
+  const [focusMsg, setFocusMsg] = useState<string | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [insights, setInsights] = useState(false);
   const [flock, setFlock] = useState(false);
@@ -171,8 +173,19 @@ export default function Home() {
   }, [loadLists]);
 
   useEffect(() => {
+    if (focusMsg) return; // a search result is being shown; don't jump to the bottom
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [state?.messages.length, live]);
+  }, [state?.messages.length, live, focusMsg]);
+
+  // Opened from search: scroll to the message once it's on screen, then fade the highlight.
+  useEffect(() => {
+    if (!focusMsg || roomLoading) return;
+    const el = document.getElementById(`msg-${focusMsg}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    const t = setTimeout(() => setFocusMsg(null), 2500);
+    return () => clearTimeout(t);
+  }, [focusMsg, roomLoading, state]);
 
   const toggleSidebar = useCallback(() => (desktop ? setRail((r) => !r) : setMobileNav((s) => !s)), [desktop, setRail]);
 
@@ -293,14 +306,28 @@ export default function Home() {
     } catch (e) { fail(e); }
   }
 
-  async function send(text: string, tgt: Target) {
+  async function send(text: string, tgt: Target, attachments: Attachment[] = [], replaceFrom?: string) {
     if (busy) return;
     setRoute(null);
-    setDraft("");
+    if (!replaceFrom) setDraft("");
     setBusy(true);
     let id = roomId;
     // A target picked in the composer becomes a mention, unless the user already tagged someone.
-    const content = tgt !== "auto" && !/@[a-z0-9_-]+/i.test(text) ? `@${tgt} ${text}` : text;
+    const content = text && tgt !== "auto" && !/@[a-z0-9_-]+/i.test(text) ? `@${tgt} ${text}` : text;
+    if (replaceFrom) {
+      // Drop the edited message and everything after it right away; the server does the same.
+      setState((s) => {
+        if (!s) return s;
+        const at = s.messages.find((m) => m.id === replaceFrom)?.createdAt;
+        if (!at) return s;
+        const t = new Date(at).getTime();
+        return {
+          ...s,
+          messages: s.messages.filter((m) => new Date(m.createdAt).getTime() < t),
+          actions: s.actions.filter((a) => new Date(a.createdAt).getTime() < t),
+        };
+      });
+    }
     const ac = new AbortController();
     abortRef.current = ac;
     try {
@@ -313,7 +340,7 @@ export default function Home() {
         setRoomId(room.id);
         setState({ room, messages: [], agents, memories: [], activity: [], spend: {}, actions: [] });
       }
-      await consume(sendMessage({ roomId: id, content, authorName: "You" }, ac.signal));
+      await consume(sendMessage({ roomId: id, content, authorName: "You", attachments, replaceFrom }, ac.signal));
     } catch (e) {
       if ((e as Error).name !== "AbortError") fail(e);
     } finally {
@@ -523,8 +550,17 @@ export default function Home() {
                   }
                   const m = item.message;
                   return m.authorType === "human"
-                    ? <HumanMessage key={m.id} m={m} />
-                    : <AgentMessage key={m.id} m={m} agent={m.authorId ? agentById.get(m.authorId) : undefined} />;
+                    ? (
+                      <HumanMessage
+                        key={m.id}
+                        m={m}
+                        disabled={busy}
+                        highlight={focusMsg === m.id}
+                        onEdit={(t) => send(t, "auto", parseAttachments(m.attachments), m.id)}
+                        onRetry={() => send(m.content, "auto", parseAttachments(m.attachments), m.id)}
+                      />
+                    )
+                    : <AgentMessage key={m.id} m={m} highlight={focusMsg === m.id} agent={m.authorId ? agentById.get(m.authorId) : undefined} />;
                 })}
                 {route && busy && <RouteLine names={route} />}
                 {live.map((l) => <LiveMessage key={l.tempId} l={l} />)}
@@ -594,6 +630,7 @@ export default function Home() {
         hasRoom={!!state}
         onNew={() => openRoom(null)}
         onOpenRoom={openRoom}
+        onOpenMessage={(rid, mid) => { setFocusMsg(mid); if (rid !== roomId) openRoom(rid); }}
         onAsk={(h) => { setTarget(h); setTimeout(() => composer.current?.focus(), 0); }}
         onAgents={() => setFlock(true)}
         onProviders={() => setProvidersOpen(true)}
