@@ -1,164 +1,136 @@
 "use client";
 
 import { useState } from "react";
-import { Brain, Activity as ActivityIcon, Wallet, MoonStar, Plus, X, Wrench, Route, AlertTriangle, Coins } from "lucide-react";
+import { Moon, Plus, X, Wrench, Route, TriangleAlert, Coins } from "lucide-react";
 import { usd, type Agent, type RoomState } from "@/lib/client";
-import { IconButton } from "./ui";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { AgentDot } from "./brand";
 
-type Tab = "memory" | "activity" | "spend";
-
+/** Memory, activity log and spend for the open chat. Desktop: docked column. Mobile: rendered inside a Sheet. */
 export function InsightsPanel(props: {
   state: RoomState;
   agentById: Map<string, Agent>;
-  onClose: () => void;
+  onClose?: () => void;
   onDream: () => Promise<void>;
   onAddFact: (text: string) => Promise<void>;
   onForget: (id: string) => void;
 }) {
-  const [tab, setTab] = useState<Tab>("memory");
   const [dreaming, setDreaming] = useState(false);
   const [fact, setFact] = useState("");
   const { state, agentById } = props;
   const total = Object.values(state.spend).reduce((a, b) => a + b, 0);
-
-  const tabs: { id: Tab; label: string; icon: React.ReactNode; count?: number }[] = [
-    { id: "memory", label: "Memory", icon: <Brain size={14} />, count: state.memories.length },
-    { id: "activity", label: "Activity", icon: <ActivityIcon size={14} /> },
-    { id: "spend", label: "Spend", icon: <Wallet size={14} /> },
-  ];
+  const max = Math.max(...Object.values(state.spend), 0);
 
   return (
-    <aside className="rise flex h-full w-[320px] shrink-0 flex-col border-l border-line bg-panel">
-      <div className="flex h-14 items-center justify-between border-b border-line px-3">
-        <div className="flex gap-1">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm transition ${tab === t.id ? "bg-surface-2 text-fg" : "text-muted hover:text-fg"}`}
-            >
-              {t.icon} {t.label}
-              {!!t.count && <span className="rounded-full bg-surface px-1.5 text-[10px] text-muted">{t.count}</span>}
-            </button>
-          ))}
+    <Tabs defaultValue="memory" className="flex h-full min-h-0 flex-col gap-0">
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b px-3">
+        <TabsList className="bg-transparent p-0">
+          <TabsTrigger value="memory">Memory{state.memories.length > 0 && <span className="ml-1 text-faint">{state.memories.length}</span>}</TabsTrigger>
+          <TabsTrigger value="activity">Activity</TabsTrigger>
+          <TabsTrigger value="spend">Spend</TabsTrigger>
+        </TabsList>
+        {props.onClose && (
+          <Button variant="ghost" size="icon-sm" className="ml-auto text-muted-foreground" aria-label="Close panel" onClick={props.onClose}>
+            <X />
+          </Button>
+        )}
+      </div>
+
+      <TabsContent value="memory" className="min-h-0 flex-1 overflow-y-auto p-3">
+        <div className="rounded-lg border p-3">
+          <p className="text-sm font-medium">Dreaming</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">Reads this chat and saves the facts worth keeping, so every agent remembers them next time.</p>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="mt-3"
+            disabled={dreaming}
+            onClick={async () => { setDreaming(true); try { await props.onDream(); } finally { setDreaming(false); } }}
+          >
+            <Moon className={dreaming ? "animate-pulse" : ""} /> {dreaming ? "Dreaming…" : "Dream now"}
+          </Button>
         </div>
-        <IconButton label="Close panel" onClick={props.onClose}><X size={16} /></IconButton>
-      </div>
 
-      <div className="flex-1 overflow-y-auto p-3">
-        {tab === "memory" && (
-          <div className="space-y-3">
-            <button
-              disabled={dreaming}
-              onClick={async () => { setDreaming(true); try { await props.onDream(); } finally { setDreaming(false); } }}
-              className="group flex w-full items-center gap-3 rounded-xl border border-line bg-surface p-3 text-left transition hover:border-line-strong disabled:opacity-60"
-            >
-              <span className="grid size-9 place-items-center rounded-lg bg-[var(--glow)] text-accent">
-                <MoonStar size={17} className={dreaming ? "animate-pulse" : ""} />
-              </span>
-              <span>
-                <span className="block text-sm font-medium">{dreaming ? "Dreaming…" : "Dream now"}</span>
-                <span className="block text-xs text-faint">Turn this chat into lasting memories</span>
-              </span>
-            </button>
+        <form
+          onSubmit={async (e) => { e.preventDefault(); if (fact.trim().length < 2) return; await props.onAddFact(fact.trim()); setFact(""); }}
+          className="mt-3 flex gap-2"
+        >
+          <Input value={fact} onChange={(e) => setFact(e.target.value)} placeholder="Add a fact for every agent" aria-label="New fact" />
+          <Button type="submit" variant="secondary" size="icon" aria-label="Save fact" disabled={fact.trim().length < 2}><Plus /></Button>
+        </form>
 
-            <form
-              onSubmit={async (e) => { e.preventDefault(); if (fact.trim().length < 2) return; await props.onAddFact(fact.trim()); setFact(""); }}
-              className="flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-1.5 focus-within:border-line-strong"
-            >
-              <input value={fact} onChange={(e) => setFact(e.target.value)} placeholder="Teach the flock a fact…"
-                className="flex-1 bg-transparent py-1 text-sm outline-none placeholder:text-faint" />
-              <button aria-label="Add fact" className="text-muted hover:text-accent"><Plus size={16} /></button>
-            </form>
-
-            {state.memories.length === 0 ? (
-              <Empty icon={<Brain size={18} />} text="Nothing remembered yet. Agents save facts as they talk, and Dreaming tidies the rest." />
-            ) : (
-              <ul className="space-y-2">
-                {state.memories.map((m) => (
-                  <li key={m.id} className="group rounded-xl border border-line bg-surface p-3 text-sm">
-                    <p className="leading-relaxed">{m.content}</p>
-                    <div className="mt-2 flex items-center gap-2 text-[11px] text-faint">
-                      <SourceTag source={m.source} />
-                      {m.agentId && agentById.get(m.agentId) && <span>by {agentById.get(m.agentId)!.name}</span>}
-                      {!m.roomId && <span className="rounded bg-surface-2 px-1.5">global</span>}
-                      <button onClick={() => props.onForget(m.id)} className="ml-auto opacity-0 transition hover:text-red-400 group-hover:opacity-100">Forget</button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+        {state.memories.length === 0 ? (
+          <p className="mt-6 px-1 text-sm text-faint">Nothing remembered yet. Agents save facts as they talk, and Dreaming adds the rest.</p>
+        ) : (
+          <ul className="mt-3 space-y-1">
+            {state.memories.map((m) => (
+              <li key={m.id} className="group rounded-md px-2 py-2 text-sm hover:bg-secondary/50">
+                <p className="leading-relaxed">{m.content}</p>
+                <div className="mt-1 flex items-center gap-2 text-xs text-faint">
+                  <span>{m.source === "dream" ? "From dreaming" : m.source === "human" ? "Added by you" : `Saved by ${m.agentId ? (agentById.get(m.agentId)?.name ?? "an agent") : "an agent"}`}</span>
+                  {!m.roomId && <span>· all chats</span>}
+                  <button onClick={() => props.onForget(m.id)} className="ml-auto rounded px-1 opacity-0 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100">Forget</button>
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
+      </TabsContent>
 
-        {tab === "activity" && (
-          state.activity.length === 0 ? (
-            <Empty icon={<ActivityIcon size={18} />} text="Routing decisions, tool calls, dreams and spend will appear here." />
-          ) : (
-            <ol className="relative ml-2 space-y-4 border-l border-line pl-4">
-              {state.activity.map((a) => (
-                <li key={a.id} className="relative">
-                  <span className="absolute -left-[25px] grid size-[18px] place-items-center rounded-full border border-line bg-panel text-muted">
-                    <KindIcon kind={a.kind} />
-                  </span>
-                  <div className="text-[11px] text-faint">
-                    <span className="font-medium uppercase tracking-wide">{a.kind}</span>
-                    {a.agentId && agentById.get(a.agentId) ? ` · ${agentById.get(a.agentId)!.name}` : ""} · {new Date(a.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-                  </div>
-                  <div className={`mt-0.5 text-sm ${a.kind === "error" ? "text-red-400" : "text-fg/90"}`}>{a.detail}</div>
-                  {a.costUsd > 0 && <div className="text-[11px] text-faint">{usd(a.costUsd)}</div>}
-                </li>
-              ))}
-            </ol>
-          )
+      <TabsContent value="activity" className="min-h-0 flex-1 overflow-y-auto p-3">
+        {state.activity.length === 0 ? (
+          <p className="mt-3 px-1 text-sm text-faint">Routing, tool calls, dreams and spend show up here as they happen.</p>
+        ) : (
+          <ol className="space-y-3">
+            {state.activity.map((a) => (
+              <li key={a.id} className="flex gap-3">
+                <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md bg-secondary text-muted-foreground"><KindIcon kind={a.kind} /></span>
+                <div className="min-w-0">
+                  <p className={a.kind === "error" ? "text-sm text-destructive" : "text-sm"}>{a.detail}</p>
+                  <p className="text-xs text-faint">
+                    {a.agentId && agentById.get(a.agentId) ? `${agentById.get(a.agentId)!.name} · ` : ""}
+                    {new Date(a.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                    {a.costUsd > 0 ? ` · ${usd(a.costUsd)}` : ""}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ol>
         )}
+      </TabsContent>
 
-        {tab === "spend" && (
-          <div>
-            <div className="rounded-xl border border-line bg-surface p-4">
-              <div className="text-xs text-faint">This chat</div>
-              <div className="mt-1 text-3xl font-semibold tracking-tight">{usd(total)}</div>
-            </div>
-            <ul className="mt-4 space-y-3">
-              {state.agents.map((a) => {
-                const v = state.spend[a.id] ?? 0;
-                return (
-                  <li key={a.id}>
-                    <div className="flex justify-between text-sm"><span>{a.name}</span><span className="text-muted">{usd(v)}</span></div>
-                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-2">
-                      <div className="h-full rounded-full transition-all" style={{ width: `${total ? (v / total) * 100 : 0}%`, background: a.color }} />
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-            <p className="mt-5 text-xs leading-relaxed text-faint">Prices come from each agent&apos;s settings, or live from OpenRouter for openrouter models.</p>
-          </div>
-        )}
-      </div>
-    </aside>
+      <TabsContent value="spend" className="min-h-0 flex-1 overflow-y-auto p-3">
+        <p className="text-xs text-muted-foreground">Spent in this chat</p>
+        <p className="mt-0.5 text-2xl font-semibold tabular-nums">{usd(total)}</p>
+        <ul className="mt-5 space-y-3">
+          {state.agents.map((a) => {
+            const v = state.spend[a.id] ?? 0;
+            return (
+              <li key={a.id}>
+                <div className="flex items-center gap-2 text-sm">
+                  <AgentDot color={a.color} /> {a.name}
+                  <span className="ml-auto tabular-nums text-muted-foreground">{usd(v)}</span>
+                </div>
+                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-secondary">
+                  <div className="h-full rounded-full transition-[width]" style={{ width: `${max ? (v / max) * 100 : 0}%`, background: a.color }} />
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        <p className="mt-6 text-xs leading-relaxed text-faint">Prices come from each agent&apos;s settings, or live from OpenRouter for OpenRouter models.</p>
+      </TabsContent>
+    </Tabs>
   );
-}
-
-function SourceTag({ source }: { source: string }) {
-  const map: Record<string, string> = { dream: "☾ dream", agent: "agent", human: "you" };
-  return <span className="rounded bg-surface-2 px-1.5 py-0.5">{map[source] ?? source}</span>;
 }
 
 function KindIcon({ kind }: { kind: string }) {
-  const s = 10;
-  if (kind === "tool") return <Wrench size={s} />;
-  if (kind === "route") return <Route size={s} />;
-  if (kind === "dream") return <MoonStar size={s} />;
-  if (kind === "error") return <AlertTriangle size={s} className="text-red-400" />;
-  return <Coins size={s} />;
-}
-
-function Empty({ icon, text }: { icon: React.ReactNode; text: string }) {
-  return (
-    <div className="mt-6 flex flex-col items-center gap-2 px-4 text-center text-sm text-faint">
-      <span className="grid size-10 place-items-center rounded-full bg-surface">{icon}</span>
-      {text}
-    </div>
-  );
+  const c = "size-3.5";
+  if (kind === "tool") return <Wrench className={c} />;
+  if (kind === "route") return <Route className={c} />;
+  if (kind === "dream") return <Moon className={c} />;
+  if (kind === "error") return <TriangleAlert className={`${c} text-destructive`} />;
+  return <Coins className={c} />;
 }

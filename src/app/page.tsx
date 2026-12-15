@@ -1,37 +1,74 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PanelLeftOpen, SquarePen, PanelRight, Users, Lock } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { PanelLeftOpen, SquarePen, PanelRight, Lock } from "lucide-react";
+import { toast } from "sonner";
 import { api, sendMessage, AuthError, type Agent, type Room, type Message, type RoomState } from "@/lib/client";
 import { Sidebar } from "@/components/Sidebar";
-import { Composer, type Target } from "@/components/Composer";
+import { Composer, type ComposerHandle, type Target } from "@/components/Composer";
 import { InsightsPanel } from "@/components/InsightsPanel";
 import { FlockDialog } from "@/components/FlockDialog";
-import { HumanMessage, AgentMessage, LiveMessage, RouteLine, Welcome, type Live } from "@/components/Messages";
-import { IconButton, Dialog, AgentAvatar, inputCls } from "@/components/ui";
+import { CommandMenu } from "@/components/CommandMenu";
+import { HumanMessage, AgentMessage, LiveMessage, RouteLine, Welcome, TranscriptSkeleton, type Live } from "@/components/Messages";
+import { AgentAvatar } from "@/components/brand";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Kbd } from "@/components/ui/kbd";
+import { cn } from "@/lib/utils";
+
+function useMedia(query: string) {
+  return useSyncExternalStore(
+    (cb) => { const m = window.matchMedia(query); m.addEventListener("change", cb); return () => m.removeEventListener("change", cb); },
+    () => window.matchMedia(query).matches,
+    () => true,
+  );
+}
+
+function IconTip({ label, kbd, onClick, children, active }: { label: string; kbd?: string; onClick: () => void; children: React.ReactNode; active?: boolean }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<Button variant="ghost" size="icon" aria-label={label} aria-pressed={active} onClick={onClick} className={cn("size-11 text-muted-foreground md:size-8", active && "bg-secondary text-foreground")} />}>
+        {children}
+      </TooltipTrigger>
+      <TooltipContent>{label}{kbd && <Kbd>{kbd}</Kbd>}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 export default function Home() {
+  const desktop = useMedia("(min-width: 768px)");
+  const wide = useMedia("(min-width: 1024px)");
+
   const [rooms, setRooms] = useState<Room[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [listsLoading, setListsLoading] = useState(true);
   const [roomId, setRoomId] = useState<string | null>(null);
   const [state, setState] = useState<RoomState | null>(null);
+  const [roomLoading, setRoomLoading] = useState(false);
   const [live, setLive] = useState<Live[]>([]);
-  const [route, setRoute] = useState("");
+  const [route, setRoute] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState("");
-  const [err, setErr] = useState("");
-  const [name, setName] = useState("You");
-  const [theme, setTheme] = useState("dusk");
-  const [sidebar, setSidebar] = useState(true);
+  const [target, setTarget] = useState<Target>("auto");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileNav, setMobileNav] = useState(false);
   const [insights, setInsights] = useState(false);
   const [flock, setFlock] = useState(false);
+  const [cmdk, setCmdk] = useState(false);
+  const [toDelete, setToDelete] = useState<Room | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [needPw, setNeedPw] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const composer = useRef<ComposerHandle>(null);
 
   const fail = useCallback((e: unknown) => {
     if (e instanceof AuthError) setNeedPw(true);
-    else setErr((e as Error).message);
+    else toast.error((e as Error).message || "Something went wrong");
   }, []);
 
   const loadRoom = useCallback(async (id: string) => {
@@ -39,6 +76,8 @@ export default function Home() {
       setState(await api<RoomState>(`/api/rooms/state?roomId=${encodeURIComponent(id)}`));
     } catch (e) {
       fail(e);
+    } finally {
+      setRoomLoading(false);
     }
   }, [fail]);
 
@@ -49,6 +88,8 @@ export default function Home() {
       setAgents(a);
     } catch (e) {
       fail(e);
+    } finally {
+      setListsLoading(false);
     }
   }, [fail]);
 
@@ -56,20 +97,15 @@ export default function Home() {
     abortRef.current?.abort();
     setRoomId(id);
     setLive([]);
-    setRoute("");
-    setErr("");
+    setRoute(null);
     setState(null);
-    if (id) loadRoom(id);
-    if (window.innerWidth < 768) setSidebar(false);
+    setMobileNav(false);
+    if (id) { setRoomLoading(true); loadRoom(id); }
+    setTimeout(() => composer.current?.focus(), 0);
   }, [loadRoom]);
 
   useEffect(() => {
-    const t = setTimeout(() => {
-      setName(localStorage.getItem("m_name") || "You");
-      setTheme(document.documentElement.dataset.theme || "dusk");
-      if (window.innerWidth < 768) setSidebar(false);
-      loadLists();
-    }, 0);
+    const t = setTimeout(loadLists, 0);
     return () => clearTimeout(t);
   }, [loadLists]);
 
@@ -77,33 +113,32 @@ export default function Home() {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [state?.messages.length, live]);
 
-  // Keyboard: Ctrl/Cmd+Shift+O new chat, Ctrl/Cmd+B sidebar.
+  const toggleSidebar = useCallback(() => (desktop ? setSidebarOpen((s) => !s) : setMobileNav((s) => !s)), [desktop]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); openRoom(null); }
-      if (mod && !e.shiftKey && e.key.toLowerCase() === "b") { e.preventDefault(); setSidebar((s) => !s); }
+      const k = e.key.toLowerCase();
+      if (mod && k === "k") { e.preventDefault(); setCmdk((o) => !o); }
+      else if (mod && e.shiftKey && k === "o") { e.preventDefault(); openRoom(null); }
+      else if (mod && !e.shiftKey && k === "b") { e.preventDefault(); toggleSidebar(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [openRoom]);
+  }, [openRoom, toggleSidebar]);
 
-  function toggleTheme() {
-    const next = theme === "dusk" ? "dawn" : "dusk";
-    setTheme(next);
-    document.documentElement.dataset.theme = next;
-    localStorage.setItem("m_theme", next);
-  }
+  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const members = useMemo(() => state?.agents ?? (roomId ? [] : agents), [state?.agents, roomId, agents]);
+  const memberIds = useMemo(() => new Set(members.map((a) => a.id)), [members]);
 
-  async function send(text: string, target: Target) {
+  async function send(text: string, tgt: Target) {
     if (busy) return;
-    setErr("");
-    setRoute("");
+    setRoute(null);
     setDraft("");
     setBusy(true);
     let id = roomId;
-    // Explicit target from the picker → prefix a mention, unless the user already tagged someone.
-    const content = target !== "auto" && !/@[a-z0-9_-]+/i.test(text) ? `@${target} ${text}` : text;
+    // A target picked in the composer becomes a mention, unless the user already tagged someone.
+    const content = tgt !== "auto" && !/@[a-z0-9_-]+/i.test(text) ? `@${tgt} ${text}` : text;
     const ac = new AbortController();
     abortRef.current = ac;
     try {
@@ -115,13 +150,13 @@ export default function Home() {
         setRoomId(room.id);
         setState({ room, messages: [], agents, memories: [], activity: [], spend: {} });
       }
-      for await (const ev of sendMessage({ roomId: id, content, authorName: name }, ac.signal)) {
+      for await (const ev of sendMessage({ roomId: id, content, authorName: "You" }, ac.signal)) {
         switch (ev.type) {
           case "message":
             setState((s) => (s ? { ...s, messages: [...s.messages, ev.message as Message] } : s));
             break;
           case "route":
-            setRoute(ev.speakers.length ? `${ev.speakers.map((h: string) => agents.find((a) => a.handle === h)?.name ?? h).join(" → ")}` : "No one needed to answer");
+            setRoute((ev.speakers as string[]).map((h) => agents.find((a) => a.handle === h)?.name ?? h));
             break;
           case "start":
             setLive((l) => [...l, { tempId: ev.tempId, agent: ev.agent, text: "", tools: [] }]);
@@ -138,7 +173,7 @@ export default function Home() {
             break;
           case "error":
             if (ev.tempId) setLive((l) => l.map((x) => (x.tempId === ev.tempId ? { ...x, error: ev.error } : x)));
-            else setErr(ev.error);
+            else toast.error(ev.error);
             break;
         }
       }
@@ -152,12 +187,15 @@ export default function Home() {
     }
   }
 
-  async function deleteRoom(r: Room) {
-    if (!confirm(`Delete “${r.title}”? Its messages and room memories are removed.`)) return;
+  async function confirmDelete() {
+    const r = toDelete;
+    if (!r) return;
+    setDeleteOpen(false);
     try {
       await api(`/api/rooms?id=${encodeURIComponent(r.id)}`, { method: "DELETE" });
       setRooms((list) => list.filter((x) => x.id !== r.id));
       if (r.id === roomId) openRoom(null);
+      toast.success("Chat deleted");
     } catch (e) {
       fail(e);
     }
@@ -167,143 +205,215 @@ export default function Home() {
     if (!roomId) return;
     try {
       await api("/api/rooms/members", { method: "POST", body: { roomId, agentId: agent.id, action: inRoom ? "remove" : "add" } });
-      loadRoom(roomId);
+      await loadRoom(roomId);
     } catch (e) {
       fail(e);
     }
   }
 
-  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
-  const members = useMemo(() => state?.agents ?? (roomId ? [] : agents), [state?.agents, roomId, agents]); // new chat: everyone joins
-  const memberIds = useMemo(() => new Set(members.map((a) => a.id)), [members]);
-  const empty = !state || (state.messages.length === 0 && live.length === 0);
+  const sidebar = (collapsible: boolean) => (
+    <Sidebar
+      rooms={rooms}
+      agents={agents}
+      activeId={roomId}
+      loading={listsLoading}
+      onNew={() => openRoom(null)}
+      onOpen={openRoom}
+      onDelete={(r) => { setToDelete(r); setDeleteOpen(true); }}
+      onCollapse={collapsible ? () => setSidebarOpen(false) : undefined}
+      onAgents={() => { setMobileNav(false); setFlock(true); }}
+      onSearch={() => { setMobileNav(false); setCmdk(true); }}
+    />
+  );
+
+  const insightsPanel = state && (
+    <InsightsPanel
+      state={state}
+      agentById={agentById}
+      onClose={() => setInsights(false)}
+      onDream={async () => {
+        try {
+          const r = await api<{ added: string[]; note?: string }>("/api/dream", { method: "POST", body: { roomId: state.room.id } });
+          if (r.note) toast(r.note);
+          else toast.success(r.added.length ? `Saved ${r.added.length} new ${r.added.length === 1 ? "memory" : "memories"}` : "Nothing new to remember");
+          await loadRoom(state.room.id);
+        } catch (e) {
+          fail(e);
+        }
+      }}
+      onAddFact={async (content) => {
+        try {
+          await api("/api/memory", { method: "POST", body: { roomId: state.room.id, content } });
+          await loadRoom(state.room.id);
+        } catch (e) {
+          fail(e);
+        }
+      }}
+      onForget={async (id) => {
+        try {
+          await api(`/api/memory?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+          await loadRoom(state.room.id);
+        } catch (e) {
+          fail(e);
+        }
+      }}
+    />
+  );
+
+  const empty = !roomLoading && (!state || (state.messages.length === 0 && live.length === 0));
+  const showSidebar = desktop && sidebarOpen;
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-bg text-fg">
-      {/* Sidebar: overlay on mobile, docked on desktop */}
-      {sidebar && (
-        <>
-          <div className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setSidebar(false)} />
-          <div className="fixed inset-y-0 left-0 z-40 bg-bg md:static md:z-auto">
-            <Sidebar
-              rooms={rooms}
-              agents={agents}
-              activeId={roomId}
-              theme={theme}
-              onNew={() => openRoom(null)}
-              onOpen={openRoom}
-              onDelete={deleteRoom}
-              onCollapse={() => setSidebar(false)}
-              onAgents={() => setFlock(true)}
-              onTheme={toggleTheme}
-            />
-          </div>
-        </>
-      )}
+    <div className="flex h-dvh overflow-hidden bg-background">
+      {/* Desktop sidebar: width animates so the chat panel slides rather than jumps. */}
+      <AnimatePresence initial={false}>
+        {showSidebar && (
+          <motion.div
+            key="sidebar"
+            initial={{ width: 0, opacity: 0 }}
+            animate={{ width: 264, opacity: 1 }}
+            exit={{ width: 0, opacity: 0 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+            className="h-full shrink-0 overflow-hidden"
+          >
+            {sidebar(true)}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* Main panel, inset like a card on the night sky */}
-      <div className={`relative flex min-w-0 flex-1 overflow-hidden border-line bg-panel ${sidebar ? "md:mt-2 md:rounded-tl-2xl md:border-l md:border-t" : ""}`}>
-        <div className="pointer-events-none absolute inset-0 horizon" />
-        <main className="relative flex min-w-0 flex-1 flex-col">
-          {/* Top bar */}
-          <div className="flex h-14 shrink-0 items-center gap-1 px-3">
-            {!sidebar && (
-              <div className="flex items-center gap-1 rounded-xl border border-line bg-surface/80 p-1 backdrop-blur">
-                <IconButton label="Show sidebar (Ctrl+B)" onClick={() => setSidebar(true)}><PanelLeftOpen size={17} /></IconButton>
-                <IconButton label="New chat (Ctrl+Shift+O)" onClick={() => openRoom(null)}><SquarePen size={16} /></IconButton>
-              </div>
+      {/* Mobile sidebar */}
+      <Sheet open={!desktop && mobileNav} onOpenChange={setMobileNav}>
+        <SheetContent side="left" className="w-[264px] gap-0 border-sidebar-border bg-sidebar p-0" showCloseButton={false}>
+          <SheetTitle className="sr-only">Chats</SheetTitle>
+          <SheetDescription className="sr-only">Your chats and agents</SheetDescription>
+          {sidebar(false)}
+        </SheetContent>
+      </Sheet>
+
+      <div className={cn("relative flex min-w-0 flex-1 overflow-hidden bg-panel", showSidebar && "mt-2 rounded-tl-xl border-t border-l")}>
+        <main className="flex min-w-0 flex-1 flex-col">
+          <header className="flex h-14 shrink-0 items-center gap-1 px-3">
+            {!showSidebar && (
+              <>
+                <IconTip label="Show sidebar" kbd="Ctrl B" onClick={toggleSidebar}><PanelLeftOpen /></IconTip>
+                <IconTip label="New chat" kbd="Ctrl Shift O" onClick={() => openRoom(null)}><SquarePen /></IconTip>
+              </>
             )}
-            {state && <h2 className="ml-2 truncate text-sm font-medium text-muted">{state.room.title}</h2>}
+            {state && <h2 className="ml-2 truncate text-sm text-muted-foreground">{state.room.title}</h2>}
             <div className="ml-auto flex items-center gap-1">
-              <button onClick={() => setFlock(true)} className="flex items-center gap-2 rounded-xl px-2 py-1.5 transition hover:bg-surface" title="Who's in this chat">
-                <span className="flex -space-x-2">
-                  {members.slice(0, 4).map((a) => <AgentAvatar key={a.id} name={a.name} color={a.color} size={22} />)}
+              <button onClick={() => setFlock(true)} className="flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-secondary" aria-label={`${members.length} agents in this chat. Manage agents`}>
+                <span className="flex -space-x-1.5">
+                  {members.slice(0, 4).map((a) => <AgentAvatar key={a.id} name={a.name} color={a.color} size={22} className="ring-2 ring-panel" />)}
                 </span>
-                {members.length === 0 && <Users size={16} className="text-muted" />}
-                <span className="hidden text-xs text-muted sm:inline">{members.length} in chat</span>
+                <span className="hidden text-xs text-muted-foreground sm:inline">{members.length} in chat</span>
               </button>
-              {state && (
-                <IconButton label="Memory, activity & spend" active={insights} onClick={() => setInsights(!insights)}><PanelRight size={17} /></IconButton>
-              )}
+              {state && <IconTip label="Memory, activity and spend" onClick={() => setInsights((v) => !v)} active={insights}><PanelRight /></IconTip>}
             </div>
-          </div>
+          </header>
 
-          {/* Transcript */}
-          <div className="flex-1 overflow-y-auto px-4">
-            {empty ? (
-              <Welcome agents={members} onPick={(p) => { setDraft(p); requestAnimationFrame(() => document.getElementById("composer")?.focus()); }} />
+          <div className="min-h-0 flex-1 overflow-y-auto px-4">
+            {roomLoading ? (
+              <TranscriptSkeleton />
+            ) : empty ? (
+              <Welcome agents={members} onPick={(p) => { setDraft(p); setTimeout(() => composer.current?.focus(), 0); }} />
             ) : (
-              <div className="mx-auto max-w-3xl space-y-7 pb-10 pt-4">
+              <div className="mx-auto max-w-3xl space-y-8 pt-6 pb-10">
                 {state!.messages.map((m) =>
-                  m.authorType === "human" ? <HumanMessage key={m.id} m={m} /> : <AgentMessage key={m.id} m={m} agent={m.authorId ? agentById.get(m.authorId) : undefined} />,
+                  m.authorType === "human"
+                    ? <HumanMessage key={m.id} m={m} />
+                    : <AgentMessage key={m.id} m={m} agent={m.authorId ? agentById.get(m.authorId) : undefined} />,
                 )}
-                {route && busy && <RouteLine text={route} />}
+                {route && busy && <RouteLine names={route} />}
                 {live.map((l) => <LiveMessage key={l.tempId} l={l} />)}
                 <div ref={endRef} />
               </div>
             )}
           </div>
 
-          {/* Composer */}
-          <div className="shrink-0 px-4">
-            {err && (
-              <div className="mx-auto mb-2 max-w-3xl rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300">{err}</div>
-            )}
-            <Composer agents={members} busy={busy} draft={draft} setDraft={setDraft} onSend={send} onStop={() => abortRef.current?.abort()} />
+          <div className="shrink-0 px-3 sm:px-4">
+            <Composer
+              ref={composer}
+              agents={members}
+              busy={busy}
+              draft={draft}
+              setDraft={setDraft}
+              target={target}
+              setTarget={setTarget}
+              onSend={send}
+              onStop={() => abortRef.current?.abort()}
+            />
           </div>
         </main>
 
-        {insights && state && (
-          <div className="fixed inset-y-0 right-0 z-40 lg:static lg:z-auto">
-            <InsightsPanel
-              state={state}
-              agentById={agentById}
-              onClose={() => setInsights(false)}
-              onDream={async () => {
-                try {
-                  const r = await api<{ added: string[]; note?: string }>("/api/dream", { method: "POST", body: { roomId: state.room.id } });
-                  if (r.note) setErr(r.note);
-                  await loadRoom(state.room.id);
-                } catch (e) {
-                  fail(e);
-                }
-              }}
-              onAddFact={async (content) => {
-                try {
-                  await api("/api/memory", { method: "POST", body: { roomId: state.room.id, content } });
-                  await loadRoom(state.room.id);
-                } catch (e) {
-                  fail(e);
-                }
-              }}
-              onForget={async (id) => {
-                try {
-                  await api(`/api/memory?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-                  loadRoom(state.room.id);
-                } catch (e) {
-                  fail(e);
-                }
-              }}
-            />
-          </div>
-        )}
+        {/* Insights: docked column on wide screens, a sheet below that. */}
+        <AnimatePresence initial={false}>
+          {wide && insights && state && (
+            <motion.aside
+              key="insights"
+              initial={{ width: 0, opacity: 0 }}
+              animate={{ width: 320, opacity: 1 }}
+              exit={{ width: 0, opacity: 0 }}
+              transition={{ duration: 0.2, ease: "easeOut" }}
+              className="h-full shrink-0 overflow-hidden border-l"
+              aria-label="Chat insights"
+            >
+              <div className="h-full w-[320px]">{insightsPanel}</div>
+            </motion.aside>
+          )}
+        </AnimatePresence>
       </div>
 
-      {flock && (
-        <FlockDialog
-          agents={agents}
-          memberIds={memberIds}
-          roomId={roomId}
-          onClose={() => setFlock(false)}
-          onChanged={() => { loadLists(); if (roomId) loadRoom(roomId); }}
-          onToggleMember={toggleMember}
-        />
-      )}
+      <Sheet open={!wide && insights && !!state} onOpenChange={setInsights}>
+        <SheetContent side="right" className="w-[320px] p-0" showCloseButton={false}>
+          <SheetTitle className="sr-only">Chat insights</SheetTitle>
+          <SheetDescription className="sr-only">Memory, activity and spend</SheetDescription>
+          {insightsPanel}
+        </SheetContent>
+      </Sheet>
 
-      {needPw && (
-        <Dialog title="This Murmuration is private" onClose={() => setNeedPw(false)}>
+      <FlockDialog
+        open={flock}
+        onOpenChange={setFlock}
+        agents={agents}
+        memberIds={memberIds}
+        roomId={roomId}
+        onChanged={() => { loadLists(); if (roomId) loadRoom(roomId); }}
+        onToggleMember={toggleMember}
+      />
+
+      <CommandMenu
+        open={cmdk}
+        onOpenChange={setCmdk}
+        rooms={rooms}
+        agents={members}
+        hasRoom={!!state}
+        onNew={() => openRoom(null)}
+        onOpenRoom={openRoom}
+        onAsk={(h) => { setTarget(h); setTimeout(() => composer.current?.focus(), 0); }}
+        onAgents={() => setFlock(true)}
+        onToggleSidebar={toggleSidebar}
+        onToggleInsights={() => setInsights((v) => !v)}
+      />
+
+      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete this chat?</DialogTitle>
+            <DialogDescription>
+              “{toDelete?.title}” and its messages and chat-only memories will be removed. This cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setDeleteOpen(false)}>Keep it</Button>
+            <Button variant="destructive" onClick={confirmDelete}>Delete chat</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={needPw} onOpenChange={setNeedPw}>
+        <DialogContent className="sm:max-w-sm">
           <form
-            className="p-5"
+            className="grid gap-4"
             onSubmit={(e) => {
               e.preventDefault();
               localStorage.setItem("rt_pw", String(new FormData(e.currentTarget).get("pw") ?? ""));
@@ -311,12 +421,15 @@ export default function Home() {
               loadLists();
             }}
           >
-            <div className="mb-3 flex items-center gap-2 text-sm text-muted"><Lock size={15} /> Enter the password to continue.</div>
-            <input name="pw" type="password" autoFocus className={inputCls} />
-            <button className="ember mt-4 w-full rounded-lg py-2 text-sm font-semibold">Unlock</button>
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2"><Lock className="size-4" /> Password required</DialogTitle>
+              <DialogDescription>This Murmuration is private. Enter the password its owner set.</DialogDescription>
+            </DialogHeader>
+            <Input name="pw" type="password" autoFocus aria-label="Password" />
+            <Button type="submit">Unlock</Button>
           </form>
-        </Dialog>
-      )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

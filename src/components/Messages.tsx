@@ -1,10 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Copy, Wrench, Sparkles, Search, Swords, Hammer, Compass } from "lucide-react";
+import { motion } from "motion/react";
+import { Check, Copy, Wrench } from "lucide-react";
 import { usd, type Agent, type Message } from "@/lib/client";
+import { Button } from "@/components/ui/button";
 import { Markdown } from "./Markdown";
-import { AgentAvatar, Logo } from "./ui";
+import { AgentAvatar } from "./brand";
+import { cn } from "@/lib/utils";
 
 export type Live = {
   tempId: string;
@@ -14,166 +17,181 @@ export type Live = {
   error?: string;
 };
 
-function CopyBtn({ text }: { text: string }) {
+// Purpose of this motion: a new message slides in 6px so the eye catches where the conversation grew.
+const enter = { initial: { opacity: 0, y: 6 }, animate: { opacity: 1, y: 0 }, transition: { duration: 0.2, ease: "easeOut" as const } };
+
+function CopyButton({ text }: { text: string }) {
   const [ok, setOk] = useState(false);
   return (
-    <button
+    <Button
+      variant="ghost"
+      size="xs"
+      className="text-faint hover:text-foreground"
       aria-label="Copy message"
       onClick={() => { navigator.clipboard.writeText(text); setOk(true); setTimeout(() => setOk(false), 1400); }}
-      className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-faint transition hover:bg-surface-2 hover:text-fg"
     >
-      {ok ? <Check size={13} /> : <Copy size={13} />} {ok ? "Copied" : "Copy"}
-    </button>
+      {ok ? <Check /> : <Copy />} {ok ? "Copied" : "Copy"}
+    </Button>
   );
 }
 
-const shortModel = (m: string) => (m === "default" ? "default" : m.replace(/^[^:]+:/, "").split("/").pop() ?? m);
+const shortModel = (m: string) => (m === "default" ? null : (m.replace(/^[^:]+:/, "").split("/").pop() ?? m));
 
 export function HumanMessage({ m }: { m: Message }) {
   return (
-    <div className="group rise flex flex-col items-end">
-      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-line bg-surface-2 px-4 py-3 text-[15px] leading-relaxed">
+    <motion.div {...enter} className="group flex flex-col items-end">
+      <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-secondary px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words">
         {m.content}
       </div>
-      <div className="mt-1 flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
-        <span className="text-[11px] text-faint">{m.authorName}</span>
-        <CopyBtn text={m.content} />
+      <div className="mt-1 flex h-7 items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+        <CopyButton text={m.content} />
       </div>
+    </motion.div>
+  );
+}
+
+function AgentHeader({ name, handle, model, color }: { name: string; handle?: string; model?: string; color: string }) {
+  const sm = model ? shortModel(model) : null;
+  return (
+    <div className="flex items-center gap-2 text-sm">
+      <AgentAvatar name={name} color={color} size={22} />
+      <span className="font-medium">{name}</span>
+      {handle && <span className="font-mono text-xs text-faint">@{handle}</span>}
+      {sm && <span className="font-mono text-xs text-faint">· {sm}</span>}
     </div>
   );
 }
 
 export function AgentMessage({ m, agent }: { m: Message; agent?: Agent }) {
+  const color = agent?.color ?? "#525252";
   return (
-    <div className="group rise flex gap-3.5">
-      <AgentAvatar name={m.authorName} color={agent?.color ?? "#64748b"} size={30} />
-      <div className="min-w-0 flex-1">
-        <AgentHeader name={m.authorName} handle={agent?.handle} model={agent?.model} />
-        <div className="mt-1.5 break-words"><Markdown text={m.content} /></div>
-        <div className="mt-1.5 flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
-          <CopyBtn text={m.content} />
-          <span className="text-[11px] text-faint">
-            {m.tokensIn + m.tokensOut > 0 && `${(m.tokensIn + m.tokensOut).toLocaleString()} tokens`}
-            {m.costUsd > 0 && ` · ${usd(m.costUsd)}`}
-          </span>
-        </div>
+    <motion.article {...enter} className="group" aria-label={`${m.authorName} said`}>
+      <AgentHeader name={m.authorName} handle={agent?.handle} model={agent?.model} color={color} />
+      {/* The agent's color runs down the left edge: in a multi-agent thread it shows who is talking at a glance. */}
+      <div className="mt-2 border-l-2 pl-4" style={{ borderColor: `${color}66` }}>
+        <Markdown text={m.content} />
       </div>
-    </div>
+      <div className="mt-1 flex h-7 items-center gap-2 pl-4 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+        <CopyButton text={m.content} />
+        {(m.tokensIn + m.tokensOut > 0 || m.costUsd > 0) && (
+          <span className="text-xs text-faint">
+            {(m.tokensIn + m.tokensOut).toLocaleString()} tokens{m.costUsd > 0 ? ` · ${usd(m.costUsd)}` : ""}
+          </span>
+        )}
+      </div>
+    </motion.article>
   );
 }
 
 export function LiveMessage({ l }: { l: Live }) {
   return (
-    <div className="rise flex gap-3.5">
-      <AgentAvatar name={l.agent.name} color={l.agent.color} size={30} />
-      <div className="min-w-0 flex-1">
-        <AgentHeader name={l.agent.name} handle={l.agent.handle} />
+    <motion.article {...enter} aria-live="polite" aria-busy={!l.error}>
+      <AgentHeader name={l.agent.name} handle={l.agent.handle} color={l.agent.color} />
+      <div className="mt-2 border-l-2 pl-4" style={{ borderColor: `${l.agent.color}66` }}>
         {l.tools.map((t, i) => (
-          <div key={i} className="mt-2 inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-line bg-surface px-2.5 py-1 text-xs text-muted">
-            <Wrench size={12} className="shrink-0 text-accent" /> <span className="truncate">{t}</span>
+          <div key={i} className="mb-2 flex max-w-full items-center gap-2 text-xs text-muted-foreground">
+            <Wrench className="size-3.5 shrink-0" /> <span className="truncate font-mono">{t}</span>
           </div>
         ))}
         {l.text ? (
-          <div className="mt-1.5 break-words"><Markdown text={l.text} /></div>
+          <Markdown text={l.text} streaming />
         ) : !l.error ? (
-          <div className="mt-3 flex gap-1" aria-label={`${l.agent.name} is thinking`}>
+          <div className="flex h-6 items-center gap-1" aria-label={`${l.agent.name} is thinking`}>
             {[0, 1, 2].map((i) => <span key={i} className="typing-dot size-1.5 rounded-full" style={{ background: l.agent.color }} />)}
           </div>
         ) : null}
-        {l.error && (
-          <div className="mt-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300">{l.error}</div>
-        )}
+        {l.error && <p role="alert" className="mt-1 text-sm text-destructive">{l.error}</p>}
       </div>
-    </div>
+    </motion.article>
   );
 }
 
-function AgentHeader({ name, handle, model }: { name: string; handle?: string; model?: string }) {
+export function RouteLine({ names }: { names: string[] }) {
   return (
-    <div className="flex items-center gap-2 text-sm">
-      <span className="font-semibold">{name}</span>
-      {handle && <span className="text-faint">@{handle}</span>}
-      {model && <span className="rounded-md border border-line px-1.5 py-px font-mono text-[10px] text-faint">{shortModel(model)}</span>}
-    </div>
+    <motion.p {...enter} className="text-center text-xs text-faint">
+      {names.length ? `Replying: ${names.join(", then ")}` : "No one needed to reply"}
+    </motion.p>
   );
 }
 
-export function RouteLine({ text }: { text: string }) {
-  return (
-    <div className="rise flex items-center gap-3 text-xs text-faint">
-      <div className="h-px flex-1 bg-line" />
-      <span className="flex items-center gap-1.5"><Sparkles size={12} className="text-accent" /> {text}</span>
-      <div className="h-px flex-1 bg-line" />
-    </div>
-  );
-}
-
+/** Starter prompts are grouped by the kind of thing a group of agents is good at. */
 const CATEGORIES = [
-  { id: "research", label: "Research", icon: Search, prompts: [
-    "What's actually new in AI agents this month?",
-    "Compare the top 3 ways to add long-term memory to an app",
-    "Summarize https://en.wikipedia.org/wiki/Flocking for me",
-    "What are the risks of letting agents spend money?",
+  { id: "debate", label: "Debate", prompts: [
+    "@all Is it smarter to build on one model or many? Argue it out.",
+    "Pressure-test this idea: a group chat where AIs hire each other.",
+    "Should a solo founder open-source their core product?",
   ] },
-  { id: "debate", label: "Debate", icon: Swords, prompts: [
-    "Is it smarter to build on one model or many? Argue it out.",
-    "Should a startup open-source its core product?",
-    "Tabs vs spaces. Settle it, @all.",
-    "Pressure-test this idea: a group chat where AIs hire each other",
+  { id: "research", label: "Research", prompts: [
+    "Compare three ways to give an app long-term memory.",
+    "Summarize https://en.wikipedia.org/wiki/Flocking_(behavior) for me.",
+    "What are the real risks of letting agents spend money?",
   ] },
-  { id: "build", label: "Build", icon: Hammer, prompts: [
-    "Plan a weekend MVP for a habit tracker, then write the schema",
-    "Write a TypeScript function that dedupes an array of objects by key",
-    "Design a REST API for a booking app",
-    "Review this plan for holes before I start coding",
+  { id: "build", label: "Build", prompts: [
+    "Plan a weekend MVP for a habit tracker, then write the schema.",
+    "Write a TypeScript function that dedupes objects by key.",
+    "Review this plan for holes before I start coding.",
   ] },
-  { id: "plan", label: "Plan", icon: Compass, prompts: [
-    "Make me a 30-day launch plan for a side project",
-    "Help me decide between two job offers",
-    "Plan a 3-day trip to Tokyo on a budget",
-    "Turn my messy notes into a clear to-do list",
+  { id: "plan", label: "Plan", prompts: [
+    "Make a 30-day launch plan for a side project.",
+    "Help me decide between two job offers.",
+    "Turn my messy notes into a clear to-do list.",
   ] },
 ] as const;
 
 export function Welcome({ agents, onPick }: { agents: Agent[]; onPick: (text: string) => void }) {
-  const [cat, setCat] = useState<(typeof CATEGORIES)[number]["id"]>("research");
+  const [cat, setCat] = useState<(typeof CATEGORIES)[number]["id"]>("debate");
   const active = CATEGORIES.find((c) => c.id === cat)!;
   return (
-    <div className="rise mx-auto flex w-full max-w-2xl flex-col px-2 pt-[12vh]">
-      <div className="mb-2 flex items-center gap-2 text-sm text-muted">
-        <Logo size={18} />
-        {agents.length ? (
-          <span className="flex items-center gap-2">
-            <span className="flex -space-x-1.5">{agents.slice(0, 5).map((a) => <AgentAvatar key={a.id} name={a.name} color={a.color} size={18} />)}</span>
-            {agents.map((a) => a.name).join(", ")} {agents.length === 1 ? "is" : "are"} ready
-          </span>
-        ) : (
-          <span>Add some agents to your flock to get started</span>
-        )}
-      </div>
-      <h1 className="text-3xl font-semibold tracking-tight sm:text-[34px]">
-        What should the <span className="ember-text">flock</span> work on?
-      </h1>
-      <div className="mt-6 flex flex-wrap gap-2">
+    <motion.div {...enter} className="mx-auto flex w-full max-w-2xl flex-col px-1 pt-[14vh]">
+      <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Ask the room.</h1>
+      <p className="mt-2 text-[15px] text-muted-foreground">
+        {agents.length
+          ? <>Several agents read every message and answer in turn. In this chat: {agents.map((a, i) => (
+              <span key={a.id}>{i > 0 && (i === agents.length - 1 ? " and " : ", ")}<span className="font-medium" style={{ color: a.color }}>{a.name}</span></span>
+            ))}.</>
+          : "No agents in this chat yet. Open Agents in the sidebar to add some."}
+      </p>
+
+      <div role="tablist" aria-label="Prompt ideas" className="mt-8 flex flex-wrap gap-1.5">
         {CATEGORIES.map((c) => (
           <button
             key={c.id}
+            role="tab"
+            aria-selected={cat === c.id}
             onClick={() => setCat(c.id)}
-            className={`flex items-center gap-2 rounded-full border px-4 py-2 text-sm font-medium transition ${
-              cat === c.id ? "ember border-transparent shadow-[0_6px_20px_-10px_var(--accent)]" : "border-line bg-surface text-muted hover:text-fg"
-            }`}
+            className={cn(
+              "rounded-md px-3 py-1.5 text-sm transition-colors",
+              cat === c.id ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
+            )}
           >
-            <c.icon size={15} /> {c.label}
+            {c.label}
           </button>
         ))}
       </div>
-      <div className="mt-5 divide-y divide-line">
+      <ul className="mt-3 divide-y border-y">
         {active.prompts.map((p) => (
-          <button key={p} onClick={() => onPick(p)} className="block w-full rounded-lg px-3 py-3 text-left text-[15px] text-muted transition hover:bg-surface hover:text-fg">
-            {p}
-          </button>
+          <li key={p}>
+            <button onClick={() => onPick(p)} className="w-full px-1 py-3 text-left text-[15px] text-muted-foreground transition-colors hover:text-foreground">
+              {p}
+            </button>
+          </li>
         ))}
-      </div>
+      </ul>
+    </motion.div>
+  );
+}
+
+export function TranscriptSkeleton() {
+  return (
+    <div className="mx-auto max-w-3xl space-y-8 pt-8" aria-label="Loading chat">
+      <div className="ml-auto h-10 w-2/5 animate-pulse rounded-2xl bg-secondary" />
+      {[0, 1].map((i) => (
+        <div key={i} className="space-y-2.5">
+          <div className="h-5 w-32 animate-pulse rounded bg-secondary" />
+          <div className="h-4 w-full animate-pulse rounded bg-secondary/70" />
+          <div className="h-4 w-4/5 animate-pulse rounded bg-secondary/70" />
+        </div>
+      ))}
     </div>
   );
 }

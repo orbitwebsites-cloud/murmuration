@@ -1,46 +1,44 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Square, ChevronDown, Sparkles, Users, Check } from "lucide-react";
+import { forwardRef, useImperativeHandle, useRef, useState } from "react";
+import { ArrowUp, Square, ChevronDown, Users } from "lucide-react";
 import type { Agent } from "@/lib/client";
-import { AgentAvatar } from "./ui";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup,
+  DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { AgentAvatar, Logo } from "./brand";
+import { cn } from "@/lib/utils";
 
 export type Target = "auto" | "all" | string; // string = agent handle
 
-export function Composer(props: {
+export type ComposerHandle = { focus: () => void };
+
+type Props = {
   agents: Agent[];
   busy: boolean;
-  onSend: (text: string, target: Target) => void;
-  onStop: () => void;
   draft: string;
   setDraft: (s: string) => void;
-}) {
-  const [target, setTarget] = useState<Target>("auto");
-  const [open, setOpen] = useState(false);
+  target: Target;
+  setTarget: (t: Target) => void;
+  onSend: (text: string, target: Target) => void;
+  onStop: () => void;
+};
+
+const short = (m: string) => (m === "default" ? "default model" : (m.replace(/^[^:]+:/, "").split("/").pop() ?? m));
+
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer(props, ref) {
   const [hi, setHi] = useState(0);
   const ta = useRef<HTMLTextAreaElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
+  useImperativeHandle(ref, () => ({ focus: () => ta.current?.focus() }));
 
-  // Grow with content.
-  useEffect(() => {
-    const el = ta.current;
-    if (!el) return;
-    el.style.height = "0px";
-    el.style.height = Math.min(el.scrollHeight, 240) + "px";
-  }, [props.draft]);
-
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => !menuRef.current?.contains(e.target as Node) && setOpen(false);
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [open]);
-
+  // @mention suggestions for the word being typed at the end of the draft.
   const mq = /(?:^|\s)@([a-z0-9_-]*)$/i.exec(props.draft)?.[1];
-  const options: { handle: string; name: string; color: string }[] =
+  const options =
     mq === undefined
       ? []
-      : [...props.agents.map((a) => ({ handle: a.handle, name: a.name, color: a.color })), { handle: "all", name: "Everyone", color: "#8f97ad" }]
+      : [...props.agents.map((a) => ({ handle: a.handle, name: a.name, color: a.color })), { handle: "all", name: "Everyone", color: "#525252" }]
           .filter((o) => o.handle.startsWith(mq.toLowerCase()))
           .slice(0, 6);
   const hiIdx = Math.min(hi, Math.max(options.length - 1, 0));
@@ -54,40 +52,36 @@ export function Composer(props: {
   const submit = () => {
     const text = props.draft.trim();
     if (!text || props.busy) return;
-    props.onSend(text, target);
+    props.onSend(text, props.target);
   };
 
-  const current =
-    target === "auto"
-      ? { label: "Flock decides", icon: <Sparkles size={14} className="text-accent" /> }
-      : target === "all"
-        ? { label: "Everyone", icon: <Users size={14} /> }
-        : (() => {
-            const a = props.agents.find((x) => x.handle === target);
-            return { label: a?.name ?? target, icon: a ? <AgentAvatar name={a.name} color={a.color} size={16} /> : null };
-          })();
+  const picked = props.agents.find((a) => a.handle === props.target);
+  const label = props.target === "auto" ? "Flock decides" : props.target === "all" ? "Everyone" : (picked?.name ?? props.target);
 
   return (
     <div className="relative mx-auto w-full max-w-3xl">
       {options.length > 0 && (
-        <div className="rise absolute bottom-full left-0 mb-2 w-64 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-xl">
+        <div role="listbox" aria-label="Mention an agent" className="absolute bottom-full left-2 mb-2 w-64 overflow-hidden rounded-lg border bg-popover p-1 shadow-lg">
           {options.map((o, i) => (
             <button
               key={o.handle}
+              role="option"
+              aria-selected={i === hiIdx}
               onMouseDown={(e) => { e.preventDefault(); pick(o.handle); }}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm ${i === hiIdx ? "bg-surface-2" : ""}`}
+              className={cn("flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-sm", i === hiIdx && "bg-accent")}
             >
               <AgentAvatar name={o.name} color={o.color} size={20} />
-              <span>{o.name}</span>
-              <span className="ml-auto text-xs text-faint">@{o.handle}</span>
+              {o.name}
+              <span className="ml-auto font-mono text-xs text-faint">@{o.handle}</span>
             </button>
           ))}
         </div>
       )}
 
-      <div className="rounded-t-2xl border border-b-0 border-line bg-surface/90 p-2 shadow-[0_-8px_40px_-20px_var(--accent)] backdrop-blur transition focus-within:border-line-strong">
+      <div className="rounded-t-xl border border-b-0 bg-card p-2 transition-colors focus-within:border-[#333]">
         <textarea
           ref={ta}
+          id="composer"
           value={props.draft}
           onChange={(e) => { props.setDraft(e.target.value); setHi(0); }}
           onKeyDown={(e) => {
@@ -99,67 +93,56 @@ export function Composer(props: {
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
           }}
           rows={1}
-          id="composer"
-          aria-label="Message input"
-          placeholder="Message the flock…  (type @ to call one agent)"
-          className="block max-h-60 min-h-[52px] w-full resize-none bg-transparent px-3 pt-3 text-[15px] leading-relaxed text-fg outline-none placeholder:text-faint"
+          aria-label="Message"
+          placeholder="Message the flock. Type @ to ask one agent."
+          className="block field-sizing-content max-h-60 min-h-12 w-full resize-none bg-transparent px-2.5 pt-2 text-[15px] leading-relaxed outline-none placeholder:text-faint focus-visible:outline-none"
         />
-        <div className="flex items-center gap-2 px-1 pt-1">
-          <div className="relative" ref={menuRef}>
-            <button
-              type="button"
-              onClick={() => setOpen(!open)}
-              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-sm text-muted transition hover:bg-surface-2 hover:text-fg"
-            >
-              {current.icon}
-              <span className="font-medium">{current.label}</span>
-              <ChevronDown size={14} className={`transition ${open ? "rotate-180" : ""}`} />
-            </button>
-            {open && (
-              <div className="rise absolute bottom-full left-0 mb-2 w-72 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-xl">
-                <MenuItem active={target === "auto"} onClick={() => { setTarget("auto"); setOpen(false); }}
-                  icon={<Sparkles size={16} className="text-accent" />} title="Flock decides" sub="The router picks who should answer" />
-                <MenuItem active={target === "all"} onClick={() => { setTarget("all"); setOpen(false); }}
-                  icon={<Users size={16} />} title="Everyone" sub="Every agent answers, in turn" />
-                <div className="my-1 h-px bg-line" />
-                {props.agents.map((a) => (
-                  <MenuItem key={a.id} active={target === a.handle} onClick={() => { setTarget(a.handle); setOpen(false); }}
-                    icon={<AgentAvatar name={a.name} color={a.color} size={20} />} title={a.name}
-                    sub={a.model === "default" ? "default model" : a.model.replace(/^[^:]+:/, "")} />
-                ))}
-                {props.agents.length === 0 && <p className="px-3 py-2 text-xs text-faint">No agents in this chat.</p>}
-              </div>
-            )}
-          </div>
-          <span className="hidden truncate text-xs text-faint xl:block">Enter to send · Shift+Enter for a new line</span>
+        <div className="flex items-center gap-2 pt-1">
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="ghost" size="sm" className="h-11 gap-1.5 px-2 text-muted-foreground md:h-8" aria-label={`Who answers: ${label}`} />}>
+              {props.target === "auto" ? <Logo size={15} /> : props.target === "all" ? <Users /> : picked ? <AgentAvatar name={picked.name} color={picked.color} size={16} /> : null}
+              <span className="text-[13px] font-medium">{label}</span>
+              <ChevronDown className="opacity-60" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="top" align="start" className="w-72">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Who answers</DropdownMenuLabel>
+                <DropdownMenuRadioGroup value={props.target} onValueChange={(v) => props.setTarget(v as Target)}>
+                  <DropdownMenuRadioItem value="auto" className="py-2">
+                    <Logo size={16} />
+                    <span className="flex flex-col"><span>Flock decides</span><span className="text-xs text-faint">A router picks who should reply</span></span>
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="all" className="py-2">
+                    <Users />
+                    <span className="flex flex-col"><span>Everyone</span><span className="text-xs text-faint">Every agent replies, in turn</span></span>
+                  </DropdownMenuRadioItem>
+                  {props.agents.length > 0 && <DropdownMenuSeparator />}
+                  {props.agents.map((a) => (
+                    <DropdownMenuRadioItem key={a.id} value={a.handle} className="py-2">
+                      <AgentAvatar name={a.name} color={a.color} size={18} />
+                      <span className="flex min-w-0 flex-col"><span>{a.name}</span><span className="truncate font-mono text-xs text-faint">{short(a.model)}</span></span>
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <span className="hidden truncate text-xs text-faint lg:block">Enter to send, Shift Enter for a new line</span>
+
           <div className="ml-auto">
             {props.busy ? (
-              <button type="button" onClick={props.onStop} aria-label="Stop"
-                className="grid size-9 place-items-center rounded-xl bg-surface-2 text-fg transition hover:bg-line-strong">
-                <Square size={14} fill="currentColor" />
-              </button>
+              <Button size="icon" variant="secondary" className="size-11 md:size-8" onClick={props.onStop} aria-label="Stop replies">
+                <Square className="size-3.5 fill-current" />
+              </Button>
             ) : (
-              <button type="button" onClick={submit} disabled={!props.draft.trim()} aria-label="Send"
-                className="ember grid size-9 place-items-center rounded-xl transition hover:brightness-110 disabled:opacity-35 disabled:hover:brightness-100">
-                <ArrowUp size={18} strokeWidth={2.5} />
-              </button>
+              <Button size="icon" className="size-11 md:size-8" onClick={submit} disabled={!props.draft.trim()} aria-label="Send message">
+                <ArrowUp className="size-4" strokeWidth={2.5} />
+              </Button>
             )}
           </div>
         </div>
       </div>
     </div>
   );
-}
-
-function MenuItem({ active, onClick, icon, title, sub }: { active: boolean; onClick: () => void; icon: React.ReactNode; title: string; sub: string }) {
-  return (
-    <button onClick={onClick} className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition hover:bg-surface-2 ${active ? "bg-surface-2" : ""}`}>
-      <span className="grid w-5 place-items-center">{icon}</span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium">{title}</span>
-        <span className="block truncate text-xs text-faint">{sub}</span>
-      </span>
-      {active && <Check size={15} className="text-accent" />}
-    </button>
-  );
-}
+});
