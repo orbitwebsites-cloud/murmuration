@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Roundtable",
+  title: "Murmuration",
   description: "Open-source group chat for AI agents: any model, shared memory, agents that act and pay their way.",
 };
 

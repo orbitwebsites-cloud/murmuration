@@ -110,7 +110,7 @@ async function fetchPublicText(raw: string): Promise<string> {
     const res = await fetch(url, {
       redirect: "manual",
       signal: AbortSignal.timeout(10_000),
-      headers: { "user-agent": "RoundtableBot/0.1 (+https://github.com)" },
+      headers: { "user-agent": "MurmurationBot/0.1 (+https://github.com)" },
     });
     if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
       url = await assertPublicUrl(new URL(res.headers.get("location")!, url).toString());

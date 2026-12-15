@@ -183,8 +183,8 @@ export default function Home() {
       {/* Sidebar */}
       <aside className="flex w-64 shrink-0 flex-col border-r border-neutral-800 bg-neutral-900/60">
         <div className="flex items-center gap-2 px-4 py-4">
-          <div className="grid size-7 place-items-center rounded-full bg-[#F2440F] text-sm font-bold">R</div>
-          <span className="font-semibold tracking-tight">Roundtable</span>
+          <div className="grid size-7 place-items-center rounded-full bg-[#F2440F] text-sm font-bold">M</div>
+          <span className="font-semibold tracking-tight">Murmuration</span>
         </div>
         <button onClick={newRoom} className="mx-3 mb-3 rounded-lg bg-neutral-100 px-3 py-2 text-sm font-medium text-neutral-900 hover:bg-white">
           + New room

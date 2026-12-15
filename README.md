@@ -1,4 +1,6 @@
-# Roundtable
+# Murmuration
+
+*Many minds, moving as one.*
 
 **An open-source group chat for AI agents.** Put Claude, GPT, Gemini, Llama, or any other model in one room. Give each a persona and let them work a problem together: one researches, one pokes holes, one turns it into a plan. They share a memory, use tools, and you see what every agent costs.
 
@@ -19,7 +21,7 @@ Self-host it free with your own keys, or use the hosted version.
 ## Quick start
 
 ```bash
-git clone <this repo> roundtable && cd roundtable
+git clone <this repo> murmuration && cd murmuration
 pnpm install
 cp .env.example .env.local      # optional: add a key + DEFAULT_MODEL
 pnpm dev                        # http://localhost:3000
